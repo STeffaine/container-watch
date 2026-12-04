@@ -50,6 +50,8 @@ bash ./container-watch.sh --check-images
 - `--force-all`: Force a full redeploy of all docker-compose projects that are currently running.
 - `--check-images`: Check for image mismatches between running containers and `docker-compose.yml`.
 - `--check-all-image-ids`: With `--check-images`, pull and compare image IDs for all tags (not only moving tags like `latest`).
+- `--health-timeout N`: Maximum seconds to wait for selected replicas to become ready (default: `60`; `0` checks once).
+- `--health-interval N`: Seconds between readiness checks (default: `2`; must be positive).
 - `--depth N`: Set how many directory levels deep to search for compose files (default: `1`).
 - `--version`: Print the current script version and exit.
 
@@ -64,17 +66,26 @@ bash ./container-watch.sh --check-images
 The first run uses the target checkout's commit before the pull as its baseline.
 It does not deploy changes that were already checked out before that first run.
 Subsequent runs compare each project with its last successful checkpoint. The
-checkpoint and any pending service selection are stored under the Git directory
-for the target checkout. Failed deployments are retried on the next run, even
-if the update left no containers running. Removing this state resets the
-baseline on the next run.
+checkpoint and any pending service selection, including its replica count, are
+stored under the Git directory for the target checkout. Failed deployments are
+retried on the next run, even if the update left no containers running.
+Removing this state resets the baseline on the next run.
 
 Only services running when the deployment begins are selected; dependencies
 and stopped or newly added services are not started automatically. `--force-all`
 forces an update attempt but does not force recreation of unchanged containers.
-After updating, the script waits five seconds and checks the selected services.
-Containers without health checks must be running; containers with health checks
-must be healthy. A service still starting at that point causes the run to fail.
+The selected services' pre-update replica counts are passed to Compose and
+preserved when a failed deployment is retried.
+
+After updating, the script polls all Compose containers for each selected
+service, including stopped containers, until the expected replica count is
+present and every replica is running. Containers without health checks are
+ready when running; containers with health checks must report healthy. Starting,
+unhealthy, exited, missing, or uninspectable replicas keep the deployment
+pending and eventually fail after `--health-timeout`. Polling uses
+`--health-interval`; both values are whole seconds. A timeout of `0` performs
+one readiness check without waiting. This is container health readiness, not an
+application-level end-to-end check, and failure does not roll back containers.
 
 ## Tests
 
@@ -84,7 +95,7 @@ Run the isolated Git and Docker test-double tests with:
 bash tests/test-update.sh
 ```
 
-To also exercise a real, temporary Compose project, run:
+To also exercise an isolated real Compose project with two replicas, run:
 
 ```bash
 bash tests/test-compose-integration.sh
@@ -100,6 +111,9 @@ intercepts image pulls, and removes its uniquely named test project afterward.
 - Discovers `docker-compose.yml`, `docker-compose.yaml`, `compose.yml`, and
     `compose.yaml`. Multi-file Compose stacks and override handling are not yet
     defined.
+- Readiness only checks container running/health status; it cannot establish
+    application-level readiness, and it does not automatically roll back an
+    unsuccessful deployment.
 - Image mismatch detection assumes standard Compose configuration formats.
 - Changes to shared files outside a project directory do not trigger that
     project's update. Handling deleted projects and removed services is not yet

@@ -11,6 +11,8 @@ export CW_TEST_FAIL_UP_FILE="$work/fail-up"
 export CW_TEST_FAIL_HEALTH_FILE="$work/fail-health"
 export CW_TEST_NO_RUNNING_FILE="$work/no-running"
 export CW_TEST_STOP_ON_FAILURE_FILE="$work/stop-on-failure"
+export CW_TEST_REPLICAS=1
+export CW_TEST_STARTING_ONCE_FILE="$work/starting-once"
 export GIT_CONFIG_NOSYSTEM=1
 export HOME="$work/home"
 mkdir "$HOME"
@@ -47,7 +49,8 @@ push_change() {
 
 run_watch() {
   local target="${2:-$1/target}"
-  bash "$script" --quiet --force-run --target "$target" > "$1/output.log" 2>&1
+  local health_timeout="${CW_TEST_HEALTH_TIMEOUT:-0}"
+  bash "$script" --quiet --force-run --health-timeout "$health_timeout" --health-interval 1 --target "$target" > "$1/output.log" 2>&1
 }
 
 up_count() {
@@ -69,6 +72,7 @@ printf 'PASS: pushed change and unchanged rerun\n'
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture retry
 push_change "$work/retry"
+export CW_TEST_REPLICAS=2
 touch "$CW_TEST_FAIL_UP_FILE"
 touch "$CW_TEST_STOP_ON_FAILURE_FILE"
 if run_watch "$work/retry"; then
@@ -78,8 +82,10 @@ rm "$CW_TEST_FAIL_UP_FILE"
 rm "$CW_TEST_STOP_ON_FAILURE_FILE"
 run_watch "$work/retry" || fail 'retry returned an error'
 [[ "$(up_count)" == 2 ]] || fail 'failed deployment was not retried'
+[[ "$(grep -c -- '--scale app=2' "$CW_TEST_DOCKER_LOG")" == 2 ]] || fail 'replica count was not preserved across failed deployment retry'
 run_watch "$work/retry" || fail 'post-retry rerun returned an error'
 [[ "$(up_count)" == 2 ]] || fail 'successful retry was deployed again'
+export CW_TEST_REPLICAS=1
 printf 'PASS: failed deployment retry\n'
 
 : > "$CW_TEST_DOCKER_LOG"
@@ -93,6 +99,53 @@ rm "$CW_TEST_FAIL_HEALTH_FILE"
 run_watch "$work/health" || fail 'health inspection retry returned an error'
 [[ "$(up_count)" == 2 ]] || fail 'failed health inspection did not leave the update pending'
 printf 'PASS: failed health inspection retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture replicas
+push_change "$work/replicas"
+export CW_TEST_REPLICAS=2
+export CW_TEST_BAD_CONTAINER_ID=container-id-2
+export CW_TEST_BAD_CONTAINER_STATE='running unhealthy'
+if run_watch "$work/replicas"; then
+  fail 'unhealthy second replica returned success'
+fi
+grep -q $'inspect.*container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first replica was not inspected'
+grep -q $'inspect.*container-id-2' "$CW_TEST_DOCKER_LOG" || fail 'second replica was not inspected'
+grep -q -- '--scale app=2' "$CW_TEST_DOCKER_LOG" || fail 'scaled update did not preserve two replicas'
+unset CW_TEST_BAD_CONTAINER_ID CW_TEST_BAD_CONTAINER_STATE
+
+for state in 'exited none' 'running starting'; do
+  export CW_TEST_INSPECT_STATE="$state"
+  if run_watch "$work/replicas"; then
+    fail "container state '$state' returned success"
+  fi
+done
+
+export CW_TEST_INSPECT_STATE='running healthy'
+export CW_TEST_FAIL_INSPECT_ID=container-id-2
+if run_watch "$work/replicas"; then
+  fail 'uninspectable second replica returned success'
+fi
+unset CW_TEST_FAIL_INSPECT_ID
+
+export CW_TEST_ALL_CONTAINER_COUNT=1
+if run_watch "$work/replicas"; then
+  fail 'missing expected replica returned success'
+fi
+unset CW_TEST_ALL_CONTAINER_COUNT
+run_watch "$work/replicas" || fail 'healthy scaled replica retry returned an error'
+export CW_TEST_REPLICAS=1
+printf 'PASS: all scaled replicas and readiness states\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture polling
+push_change "$work/polling"
+touch "$CW_TEST_STARTING_ONCE_FILE"
+export CW_TEST_HEALTH_TIMEOUT=5
+run_watch "$work/polling" || fail 'service did not recover from starting during readiness polling'
+[[ "$(grep -c -- 'ps --all -q app' "$CW_TEST_DOCKER_LOG")" -ge 2 ]] || fail 'readiness verification did not poll again after starting'
+unset CW_TEST_HEALTH_TIMEOUT
+printf 'PASS: readiness polling before timeout\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture multiple

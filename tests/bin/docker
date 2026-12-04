@@ -8,10 +8,20 @@ if [[ "$1" == compose && "${2:-}" == version ]]; then
 fi
 
 if [[ "$1" == inspect ]]; then
-  if [[ -e "$CW_TEST_FAIL_HEALTH_FILE" ]]; then
+  container_id="${@: -1}"
+  if [[ -e "$CW_TEST_FAIL_HEALTH_FILE" || "$container_id" == "${CW_TEST_FAIL_INSPECT_ID:-}" ]]; then
     exit 1
   fi
-  printf 'running healthy\n'
+  if [[ -e "$CW_TEST_STARTING_ONCE_FILE" ]]; then
+    rm -f "$CW_TEST_STARTING_ONCE_FILE"
+    printf 'running starting\n'
+    exit 0
+  fi
+  if [[ "$container_id" == "${CW_TEST_BAD_CONTAINER_ID:-}" ]]; then
+    printf '%s\n' "${CW_TEST_BAD_CONTAINER_STATE:-running unhealthy}"
+  else
+    printf '%s\n' "${CW_TEST_INSPECT_STATE:-running healthy}"
+  fi
   exit 0
 fi
 
@@ -36,8 +46,18 @@ case "${1:-}" in
       printf '{"State":"running","Health":"healthy"}\n'
     elif [[ " $* " == *" --services "* ]]; then
       printf 'app\n'
+    elif [[ " $* " == *" --all "* ]]; then
+      count="${CW_TEST_ALL_CONTAINER_COUNT:-${CW_TEST_REPLICAS:-1}}"
+      for (( replica=1; replica<=count; replica++ )); do
+        printf 'container-id-%s\n' "$replica"
+      done
+    elif [[ " $* " == *" --status running "* ]]; then
+      count="${CW_TEST_REPLICAS:-1}"
+      for (( replica=1; replica<=count; replica++ )); do
+        printf 'container-id-%s\n' "$replica"
+      done
     else
-      printf 'container-id\n'
+      printf 'container-id-1\n'
     fi
     ;;
   pull)

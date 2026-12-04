@@ -50,7 +50,7 @@ commit_change() {
 }
 
 run_watch() {
-  bash "$script" --quiet --force-run --target "$work/target" > "$work/output.log" 2>&1
+  bash "$script" --quiet --force-run --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1
 }
 
 git init --quiet --bare "$work/origin.git"
@@ -63,30 +63,40 @@ git -C "$work/author" add .
 git -C "$work/author" commit --quiet -m initial
 git -C "$work/author" push --quiet -u origin HEAD
 git clone --quiet "$work/origin.git" "$work/target"
-"$CW_TEST_REAL_DOCKER" compose -f "$compose_file" up -d --pull never app
+"$CW_TEST_REAL_DOCKER" compose -f "$compose_file" up -d --pull never --scale app=2 app
 
 write_compose updated healthy
 commit_change update
 run_watch || fail 'normal update failed'
-container_id="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)"
-revision="$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")"
-[[ "$revision" == updated ]] || fail 'running container did not receive the update'
+mapfile -t container_ids < <("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)
+[[ ${#container_ids[@]} -eq 2 ]] || fail 'normal update did not preserve two app replicas'
+for container_id in "${container_ids[@]}"; do
+  revision="$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")"
+  [[ "$revision" == updated ]] || fail 'running replica did not receive the update'
+done
 running_services="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps --status running --services)"
 [[ "$running_services" == app ]] || fail 'a previously stopped service was started'
+updated_container_ids="${container_ids[*]}"
 run_watch || fail 'unchanged rerun failed'
-[[ "$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)" == "$container_id" ]] || fail 'unchanged rerun recreated the container'
-printf 'PASS: real Compose update and stopped-service preservation\n'
+[[ "$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app | xargs)" == "$updated_container_ids" ]] || fail 'unchanged rerun recreated the replicas'
+printf 'PASS: real Compose scaled update and stopped-service preservation\n'
 
 write_compose unhealthy unhealthy
 commit_change unhealthy
 if run_watch; then
   fail 'unhealthy deployment returned success'
 fi
-container_id="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)"
-[[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{.State.Health.Status}}' "$container_id")" == unhealthy ]] || fail 'test container did not become unhealthy'
+mapfile -t container_ids < <("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)
+[[ ${#container_ids[@]} -eq 2 ]] || fail 'unhealthy deployment did not retain two replicas'
+for container_id in "${container_ids[@]}"; do
+  [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{.State.Health.Status}}' "$container_id")" == unhealthy ]] || fail 'test replica did not become unhealthy'
+done
 write_compose recovered healthy
 commit_change recover
 run_watch || fail 'recovery after unhealthy deployment failed'
-container_id="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)"
-[[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")" == recovered ]] || fail 'pending deployment did not recover'
+mapfile -t container_ids < <("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)
+[[ ${#container_ids[@]} -eq 2 ]] || fail 'recovery did not preserve two replicas'
+for container_id in "${container_ids[@]}"; do
+  [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")" == recovered ]] || fail 'pending deployment did not recover all replicas'
+done
 printf 'PASS: real Compose unhealthy deployment and recovery\n'

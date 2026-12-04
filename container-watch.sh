@@ -13,6 +13,8 @@ REPO_ROOT=""
 LOCK_FILE="/tmp/container-watch.lock"
 COMPOSE_SEARCH_DEPTH=1
 SCRIPT_VERSION="1.2.1"
+HEALTH_TIMEOUT_SECONDS=60
+HEALTH_POLL_INTERVAL_SECONDS=2
 
 FORCE_ALL=false
 FORCE_RUN=false
@@ -36,6 +38,8 @@ Options:
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
   -a, --force-all : Forces redeployment of all running projects regardless of changes
   -d, --depth N : Sets how many directory levels deep to search for compose files (default: 1)
+  --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
+  --health-interval N : Seconds between readiness checks (default: 2)
   -i, --check-images : Checks all running containers against their expected images and redeploys if mismatches are found
   --check-all-image-ids : While checking images, pull and compare image IDs for all tags (not only latest)
   -p, --prune-images : Prunes dangling images after updates
@@ -110,6 +114,26 @@ while [[ $# -gt 0 ]]; do
       fi
 
       COMPOSE_SEARCH_DEPTH="$1"
+      shift
+      ;;
+
+    --health-timeout)
+      shift
+      if [[ $# -eq 0 || ! "$1" =~ ^[0-9]+$ ]]; then
+        log_error "Health timeout must be a non-negative integer"
+        exit 1
+      fi
+      HEALTH_TIMEOUT_SECONDS="$1"
+      shift
+      ;;
+
+    --health-interval)
+      shift
+      if [[ $# -eq 0 || ! "$1" =~ ^[0-9]+$ || "$1" -eq 0 ]]; then
+        log_error "Health interval must be a positive integer"
+        exit 1
+      fi
+      HEALTH_POLL_INTERVAL_SECONDS="$1"
       shift
       ;;
 
@@ -374,33 +398,73 @@ verify_health() {
   local compose_file="$1"
   shift
 
+  local -a services=()
+  local -a expected_counts=()
   local service
   local container_ids
   local container_id
   local state
+  local expected_count
+  local start_time="$SECONDS"
+  local service_index
+  local ready
+  local reason=""
+  local -a service_container_ids=()
 
-  for service in "$@"; do
-    if ! container_ids="$(docker compose -f "$compose_file" ps --status running -q "$service")"; then
-      log_error "Unable to inspect service: $service"
+  while [[ $# -gt 0 ]]; do
+    services+=("$1")
+    expected_counts+=("$2")
+    shift 2
+  done
+
+  while true; do
+    ready=true
+    reason=""
+
+    for (( service_index=0; service_index<${#services[@]}; service_index++ )); do
+      service="${services[$service_index]}"
+      expected_count="${expected_counts[$service_index]}"
+
+      if ! container_ids="$(docker compose -f "$compose_file" ps --all -q "$service")"; then
+        ready=false
+        reason="Unable to list containers for service $service"
+        continue
+      fi
+
+      service_container_ids=()
+      if [[ -n "$container_ids" ]]; then
+        mapfile -t service_container_ids <<< "$container_ids"
+      fi
+
+      if [[ ${#service_container_ids[@]} -ne "$expected_count" ]]; then
+        ready=false
+        reason="Service $service has ${#service_container_ids[@]} containers; expected $expected_count"
+      fi
+
+      for container_id in "${service_container_ids[@]}"; do
+        if ! state="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id")"; then
+          ready=false
+          reason="Unable to inspect container $container_id for service $service"
+          continue
+        fi
+
+        if [[ "$state" != 'running healthy' && "$state" != 'running none' ]]; then
+          ready=false
+          reason="Container $container_id for service $service is not ready: $state"
+        fi
+      done
+    done
+
+    if [[ "$ready" == true ]]; then
+      return 0
+    fi
+
+    if (( SECONDS - start_time >= HEALTH_TIMEOUT_SECONDS )); then
+      log_error "Readiness timeout after ${HEALTH_TIMEOUT_SECONDS}s: $reason"
       return 1
     fi
 
-    if [[ -z "$container_ids" ]]; then
-      log_error "No running containers for service: $service"
-      return 1
-    fi
-
-    while IFS= read -r container_id; do
-      if ! state="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id")"; then
-        log_error "Unable to inspect container: $container_id"
-        return 1
-      fi
-
-      if [[ "$state" != 'running healthy' && "$state" != 'running none' ]]; then
-        log_error "Container $container_id is not ready: $state"
-        return 1
-      fi
-    done <<< "$container_ids"
+    sleep "$HEALTH_POLL_INTERVAL_SECONDS"
   done
 }
 
@@ -415,8 +479,34 @@ redeploy_project() {
   local compose_path="$TARGET_DIR/${compose_file#./}"
   local services
   local running_services=()
+  local service
+  local service_ids
+  local service_count
+  local pending_entry
+  local service_index
+  local -a service_id_array=()
+  local -a replica_scales=()
+  local -a service_expectations=()
   if [[ -n "$pending_file" && -f "$pending_file" ]]; then
-    mapfile -t running_services < "$pending_file"
+    while IFS= read -r pending_entry; do
+      [[ -z "$pending_entry" ]] && continue
+      if [[ "$pending_entry" == *=* ]]; then
+        service="${pending_entry%%=*}"
+        service_count="${pending_entry#*=}"
+      else
+        service="$pending_entry"
+        service_ids="$(docker compose -f "$compose_path" ps --status running -q "$service")"
+        service_count=1
+        if [[ -n "$service_ids" ]]; then
+          service_id_array=()
+          mapfile -t service_id_array <<< "$service_ids"
+          service_count="${#service_id_array[@]}"
+        fi
+      fi
+      running_services+=("$service")
+      replica_scales+=("--scale" "$service=$service_count")
+      service_expectations+=("$service" "$service_count")
+    done < "$pending_file"
   else
     services="$(docker compose -f "$compose_path" ps --services --status running)"
     if [[ -z "$services" ]]; then
@@ -425,10 +515,25 @@ redeploy_project() {
     fi
     mapfile -t running_services <<< "$services"
 
+    for service in "${running_services[@]}"; do
+      service_ids="$(docker compose -f "$compose_path" ps --status running -q "$service")"
+      if [[ -z "$service_ids" ]]; then
+        log_error "Unable to count running replicas for service: $service"
+        return 1
+      fi
+      service_id_array=()
+      mapfile -t service_id_array <<< "$service_ids"
+      service_count="${#service_id_array[@]}"
+      replica_scales+=("--scale" "$service=$service_count")
+      service_expectations+=("$service" "$service_count")
+    done
+
     if [[ -n "$pending_file" ]]; then
       local temporary
       temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
-      printf '%s\n' "${running_services[@]}" > "$temporary"
+      for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
+        printf '%s=%s\n' "${running_services[$service_index]}" "${service_expectations[$((service_index * 2 + 1))]}"
+      done > "$temporary"
       mv "$temporary" "$pending_file"
     fi
   fi
@@ -455,11 +560,9 @@ redeploy_project() {
     fi
 
     docker compose -f "$compose_path" up -d --no-deps \
-      "${COMPOSE_UP_OPTIONS[@]}" "${running_services[@]}"
+      "${COMPOSE_UP_OPTIONS[@]}" "${replica_scales[@]}" "${running_services[@]}"
 
-    sleep 5
-
-    if ! verify_health "$compose_path" "${running_services[@]}"; then
+    if ! verify_health "$compose_path" "${service_expectations[@]}"; then
       log_error "Health verification failed"
       exit 1
     fi
