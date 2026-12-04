@@ -34,7 +34,7 @@ Usage:
   ./container-watch.sh [options]
 
 Options:
-  -q, --quiet : Shuts up and runs the script
+  -q, --quiet : Run without container-watch prompts; disable Git terminal credential prompts
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
   -a, --force-all : Forces redeployment of all running projects regardless of changes
   -d, --depth N : Sets how many directory levels deep to search for compose files (default: 1)
@@ -45,7 +45,7 @@ Options:
   -p, --prune-images : Prunes dangling images after updates
   -t, --target DIR : Specifies the target directory to operate in (defaults to current directory)
   -v, --version : Shows script version and exits
-  --force-reset : Automatically run git reset --hard if git pull fails and fast-forward isn't possible
+  --force-reset : Reset a clean checkout to its upstream when branches have diverged (discards local commits)
   --ignore-images IMG... : Specifies images to ignore during consistency checks (can be repeated)
   --ignore-project PROJ... : Specifies project names to ignore during consistency checks (can be repeated)
   -h, --help : Shows this help message
@@ -215,40 +215,103 @@ acquire_lock() {
 }
 
 sync_git() {
-  git fetch origin
-
-  local upstream
-  upstream="$(git rev-parse --abbrev-ref --symbolic-full-name "@{u}" 2>/dev/null || true)"
-
-  if [[ -z "$upstream" ]]; then
-    log_error "No upstream tracking branch"
-    exit 1
-  fi
-
-  if git pull --ff-only; then
-    return
-  fi
-
-  if [[ "$FORCE_RESET" == true ]]; then
-    git reset --hard "$upstream"
-    return
-  fi
-
+  local branch remote upstream head_commit upstream_commit status local_commits index_entries yn
+  local GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-1}"
   if [[ "$QUIET" == true ]]; then
-    log_error "git pull failed and cannot fast-forward in quiet mode"
-    exit 1
+    GIT_TERMINAL_PROMPT=0
   fi
+  export GIT_TERMINAL_PROMPT
+  branch="$(git symbolic-ref --quiet --short HEAD)" || {
+    log_error "Cannot synchronize a detached HEAD; check out a branch with an upstream"
+    return 1
+  }
+  remote="$(git config --get "branch.$branch.remote" || true)"
+  if [[ -z "$remote" ]] || ! git config --get "branch.$branch.merge" >/dev/null; then
+    log_error "No upstream tracking branch for $branch; configure one with git branch --set-upstream-to"
+    return 1
+  fi
+  if ! git fetch "$remote"; then
+    log_error "Failed to fetch upstream remote $remote; no reset was attempted"
+    return 1
+  fi
+  upstream="$(git rev-parse --abbrev-ref --symbolic-full-name "@{u}" 2>/dev/null || true)"
+  if [[ -z "$upstream" ]]; then
+    log_error "Cannot resolve upstream tracking branch for $branch after fetching $remote"
+    return 1
+  fi
+  head_commit="$(git rev-parse --verify 'HEAD^{commit}')" || return 1
+  upstream_commit="$(git rev-parse --verify "${upstream}^{commit}")" || {
+    log_error "Cannot resolve upstream commit $upstream"
+    return 1
+  }
 
-  read -rp "git pull failed. Reset hard to $upstream? This will discard local changes. You should be careful doing this, you could lose data. [y/N] " yn
-  case "$yn" in
-    [Yy]*)
-      git reset --hard "$upstream"
-      ;;
-    *)
-      log_error "Aborting because git pull failed"
-      exit 1
-      ;;
-  esac
+  if git merge-base --is-ancestor "$head_commit" "$upstream_commit"; then
+    status=0
+  else
+    status=$?
+  fi
+  if [[ "$status" -gt 1 ]]; then
+    log_error "Cannot compare HEAD with $upstream; no reset was attempted"
+    return 1
+  fi
+  if [[ "$status" -eq 1 ]]; then
+    if git merge-base --is-ancestor "$upstream_commit" "$head_commit"; then
+      status=0
+    else
+      status=$?
+    fi
+    if [[ "$status" -gt 1 ]]; then
+      log_error "Cannot compare $upstream with HEAD; no reset was attempted"
+      return 1
+    fi
+    if [[ "$status" -eq 1 ]]; then
+      if ! git merge-base "$head_commit" "$upstream_commit" >/dev/null; then
+        log_error "HEAD and $upstream have no common ancestor; no reset was attempted"
+        return 1
+      fi
+      local_commits="$(git rev-list --count "$upstream_commit..$head_commit")" || return 1
+      log_warn "HEAD and $upstream have diverged; resetting to $upstream_commit discards $local_commits local commit(s) from this branch"
+      if [[ "$FORCE_RESET" != true ]]; then
+        if [[ "$QUIET" == true ]]; then
+          log_error "Diverged checkout requires --force-reset or an interactive confirmation"
+          return 1
+        fi
+        if ! read -rp "Reset hard to $upstream_commit? [y/N] " yn; then
+          log_error "No confirmation received; no reset was attempted"
+          return 1
+        fi
+        case "$yn" in
+          [Yy]*) ;;
+          *) log_error "Reset declined; no reset was attempted"; return 1 ;;
+        esac
+      fi
+      if ! status="$(git status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=none)"; then
+        log_error "Cannot inspect worktree; no reset was attempted"
+        return 1
+      fi
+      if [[ -n "$status" ]]; then
+        log_error "Worktree contains tracked, untracked, or ignored changes; preserve or remove them before resetting"
+        return 1
+      fi
+      if ! index_entries="$(git ls-files -v)"; then
+        log_error "Cannot inspect index flags; no reset was attempted"
+        return 1
+      fi
+      if grep -q '^[a-zS] ' <<< "$index_entries"; then
+        log_error "Index contains assume-unchanged or skip-worktree entries; inspect them before resetting"
+        return 1
+      fi
+      if ! git reset --no-recurse-submodules --hard "$upstream_commit"; then
+        log_error "Reset to $upstream_commit failed; inspect the worktree and Git state"
+        return 1
+      fi
+      return 0
+    fi
+  fi
+  if ! git pull --ff-only; then
+    log_error "Failed to pull $upstream; no reset was attempted. Resolve the Git error and retry"
+    return 1
+  fi
 }
 
 array_contains() {

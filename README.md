@@ -56,6 +56,10 @@ projects from these checks.
 ## Options
 
 - `--force-all`: Force a full redeploy of all docker-compose projects that are currently running.
+- `--force-reset`: Automatically reset a clean checkout to its upstream only when their histories have diverged; local commits are removed from the branch. See Git Synchronization below.
+- `--quiet`: Avoid container-watch prompts and disable Git terminal credential prompts; informational output is still printed.
+- `--force-run`: Bypass the container-watch lock.
+- `--target DIR`: Operate in the specified directory (default: current directory).
 - `--check-images`: Check for image mismatches between running containers and `docker-compose.yml`.
 - `--ignore-images IMG...`: Skip checks for the listed image references.
 - `--ignore-project PROJ...`: Skip checks for the listed Compose project directory names.
@@ -97,12 +101,43 @@ pending and eventually fail after `--health-timeout`. Polling uses
 one readiness check without waiting. This is container health readiness, not an
 application-level end-to-end check, and failure does not roll back containers.
 
+## Git Synchronization
+
+The target must be on a branch with a configured upstream. The script fetches
+that branch's configured remote, then normally runs `git pull --ff-only`.
+Local-only commits are retained. Fetch failures and pull failures stop the run
+without resetting, even with `--force-reset`; resolve the reported Git error and
+retry. Unrelated histories also stop without a reset.
+
+A hard reset is considered only when the fetched upstream and local branch both
+have commits the other lacks and share a common ancestor. The script reports the
+target commit and number of local commits that will be removed from the branch.
+It asks for confirmation unless `--force-reset` is supplied; `--quiet` without
+`--force-reset` fails without prompting. Before resetting, the script requires
+Git to report no staged, unstaged, untracked, or ignored files anywhere in the
+worktree, and rejects assume-unchanged or skip-worktree index entries. This is
+deliberately conservative: even an unrelated ignored `.env` blocks a reset.
+Back up or otherwise preserve local work before clearing it. The reset does not
+run `git clean` and does not recursively reset submodule worktrees. Local commits
+may be recoverable from the reflog, but should be backed up before authorizing a
+reset; no backup is created automatically.
+
+Quiet mode sets `GIT_TERMINAL_PROMPT=0` for Git. Configure SSH and any external
+credential helpers for noninteractive operation separately. Fetching can update
+remote-tracking refs even if synchronization later fails. The script's lock does
+not prevent other Git processes from changing the checkout, and `--force-run`
+bypasses it; avoid concurrent modifications during synchronization. Shallow
+history can prevent Git from finding a common ancestor and block reset. Submodule
+contents, concurrent changes, and external Git hooks are not fully protected by
+the worktree checks.
+
 ## Tests
 
 Run the isolated Git and Docker test-double tests with:
 
 ```bash
 bash tests/test-update.sh
+bash tests/test-git.sh
 ```
 
 To also exercise an isolated real Compose project with two replicas, run:
@@ -133,6 +168,8 @@ and image/project exclusions.
 - Changes to shared files outside a project directory do not trigger that
     project's update. Handling deleted projects and removed services is not yet
     defined.
+- Git safety checks are conservative and do not provide isolation from other
+    processes or automatically synchronize submodule worktrees.
 
 ## Contributing
 

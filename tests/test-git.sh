@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script="$test_dir/../container-watch.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export HOME="$work/home"
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL=/dev/null
+export CW_TEST_DOCKER_LOG="$work/docker.log"
+export CW_REAL_GIT="$(command -v git)"
+mkdir -p "$HOME" "$work/bin"
+cat > "$work/bin/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${CW_TEST_EXPECT_NO_PROMPT:-}" == 1 && ( "${1:-}" == fetch || "${1:-}" == pull ) && "${GIT_TERMINAL_PROMPT:-}" != 0 ]]; then
+  printf 'Git terminal prompts were not disabled\n' >&2
+  exit 43
+fi
+if [[ "${CW_TEST_FAIL_GIT_COMMAND:-}" == "${1:-}" ]]; then
+  printf 'Injected git %s failure\n' "$1" >&2
+  exit 42
+fi
+exec "$CW_REAL_GIT" "$@"
+EOF
+chmod +x "$work/bin/git"
+export PATH="$work/bin:$test_dir/bin:$PATH"
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  if [[ -f "$work/output.log" ]]; then
+    cat "$work/output.log" >&2
+  fi
+  exit 1
+}
+
+new_fixture() {
+  fixture="$work/$1"
+  mkdir "$fixture"
+  git init --quiet --bare "$fixture/remote.git"
+  git clone --quiet "$fixture/remote.git" "$fixture/author" 2>/dev/null
+  git -C "$fixture/author" config user.name 'Container Watch Test'
+  git -C "$fixture/author" config user.email test@example.invalid
+  printf 'initial\n' > "$fixture/author/tracked"
+  printf 'ignored\n' > "$fixture/author/.gitignore"
+  git -C "$fixture/author" add .
+  git -C "$fixture/author" commit --quiet -m initial
+  git -C "$fixture/author" push --quiet -u origin HEAD
+  git clone --quiet "$fixture/remote.git" "$fixture/target"
+  git -C "$fixture/target" config user.name 'Container Watch Test'
+  git -C "$fixture/target" config user.email test@example.invalid
+}
+
+remote_change() {
+  printf 'remote\n' > "$fixture/author/remote-file"
+  git -C "$fixture/author" add remote-file
+  git -C "$fixture/author" commit --quiet -m remote
+  git -C "$fixture/author" push --quiet
+}
+
+local_change() {
+  printf 'local\n' > "$fixture/target/local-file"
+  git -C "$fixture/target" add local-file
+  git -C "$fixture/target" commit --quiet -m local
+}
+
+run_watch() {
+  bash "$script" --force-run --target "$fixture/target" "$@" > "$work/output.log" 2>&1
+}
+
+head_commit() {
+  git -C "$fixture/target" rev-parse HEAD
+}
+
+new_fixture non-origin
+git -C "$fixture/target" remote rename origin upstream
+git -C "$fixture/target" remote add origin "$fixture/missing.git"
+remote_change
+branch="$(git -C "$fixture/target" symbolic-ref --short HEAD)"
+git -C "$fixture/target" update-ref -d "refs/remotes/upstream/$branch"
+export CW_TEST_EXPECT_NO_PROMPT=1
+run_watch --quiet || fail 'non-origin upstream did not fast-forward'
+unset CW_TEST_EXPECT_NO_PROMPT
+[[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'non-origin upstream did not update HEAD'
+printf 'PASS: configured non-origin upstream\n'
+
+new_fixture no-upstream
+git -C "$fixture/target" branch --unset-upstream
+before="$(head_commit)"
+if run_watch --quiet --force-reset; then fail 'missing upstream succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'missing upstream changed HEAD'
+grep -q 'No upstream tracking branch' "$work/output.log" || fail 'missing upstream was not explained'
+git -C "$fixture/target" checkout --quiet --detach
+if run_watch --quiet --force-reset; then fail 'detached HEAD succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'detached HEAD changed HEAD'
+grep -q 'detached HEAD' "$work/output.log" || fail 'detached HEAD was not explained'
+printf 'PASS: missing upstream and detached HEAD fail safely\n'
+
+new_fixture ahead
+local_change
+before="$(head_commit)"
+run_watch --quiet --force-reset || fail 'local-only commits should not prevent a normal pull'
+[[ "$(head_commit)" == "$before" ]] || fail 'local-only commits were discarded'
+printf 'PASS: local-only commits are retained\n'
+
+new_fixture divergence
+local_change
+remote_change
+before="$(head_commit)"
+if run_watch --quiet; then fail 'quiet divergence without authorization succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'quiet divergence changed HEAD'
+grep -q 'discards 1 local commit' "$work/output.log" || fail 'divergence did not explain local commit loss'
+if printf 'n\n' | run_watch; then fail 'declined reset succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'declined reset changed HEAD'
+if run_watch </dev/null; then fail 'reset without input succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'missing confirmation changed HEAD'
+run_watch --quiet --force-reset || fail 'authorized divergence reset failed'
+[[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'reset did not select upstream commit'
+[[ ! -e "$fixture/target/local-file" ]] || fail 'reset did not remove local committed file'
+printf 'PASS: divergence authorization and reset\n'
+
+new_fixture interactive
+local_change
+remote_change
+printf 'y\n' | run_watch || fail 'confirmed interactive reset failed'
+[[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'interactive reset did not select upstream commit'
+printf 'PASS: interactive reset confirmation\n'
+
+for dirty in staged unstaged untracked ignored; do
+  new_fixture "dirty-$dirty"
+  local_change
+  remote_change
+  case "$dirty" in
+    staged) printf 'staged\n' > "$fixture/target/tracked"; git -C "$fixture/target" add tracked ;;
+    unstaged) printf 'unstaged\n' > "$fixture/target/tracked" ;;
+    untracked) printf 'untracked\n' > "$fixture/target/untracked" ;;
+    ignored) printf 'ignored\n' > "$fixture/target/ignored" ;;
+  esac
+  before="$(head_commit)"
+  before_index="$(git -C "$fixture/target" write-tree)"
+  before_status="$(git -C "$fixture/target" status --porcelain --untracked-files=all --ignored=matching)"
+  if run_watch --quiet --force-reset; then fail "$dirty worktree reset succeeded"; fi
+  [[ "$(head_commit)" == "$before" ]] || fail "$dirty worktree changed HEAD"
+  [[ "$(git -C "$fixture/target" write-tree)" == "$before_index" ]] || fail "$dirty worktree index changed"
+  [[ "$(git -C "$fixture/target" status --porcelain --untracked-files=all --ignored=matching)" == "$before_status" ]] || fail "$dirty worktree status changed"
+  grep -q 'Worktree contains' "$work/output.log" || fail "$dirty worktree error was not actionable"
+  case "$dirty" in
+    staged|unstaged) [[ "$(<"$fixture/target/tracked")" == "$dirty" ]] || fail "$dirty content changed" ;;
+    *) [[ "$(<"$fixture/target/$dirty")" == "$dirty" ]] || fail "$dirty content changed" ;;
+  esac
+done
+printf 'PASS: staged, unstaged, untracked, and ignored work are preserved\n'
+
+for flag in assume-unchanged skip-worktree; do
+  new_fixture "index-$flag"
+  local_change
+  remote_change
+  git -C "$fixture/target" update-index "--$flag" tracked
+  printf 'hidden local change\n' > "$fixture/target/tracked"
+  before="$(head_commit)"
+  if run_watch --quiet --force-reset; then fail "$flag index entry was reset"; fi
+  [[ "$(head_commit)" == "$before" ]] || fail "$flag index entry changed HEAD"
+  [[ "$(<"$fixture/target/tracked")" == 'hidden local change' ]] || fail "$flag content changed"
+  grep -q 'Index contains assume-unchanged or skip-worktree' "$work/output.log" || fail "$flag error was not actionable"
+done
+printf 'PASS: hidden index changes are preserved\n'
+
+new_fixture dirty-pull
+printf 'remote edit\n' > "$fixture/author/tracked"
+git -C "$fixture/author" add tracked
+git -C "$fixture/author" commit --quiet -m 'remote edit'
+git -C "$fixture/author" push --quiet
+printf 'local edit\n' > "$fixture/target/tracked"
+before="$(head_commit)"
+if run_watch --quiet --force-reset; then fail 'conflicting dirty pull succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'conflicting dirty pull changed HEAD'
+[[ "$(<"$fixture/target/tracked")" == 'local edit' ]] || fail 'conflicting dirty pull discarded local content'
+grep -q 'Failed to pull.*no reset was attempted' "$work/output.log" || fail 'conflicting dirty pull was not reported'
+printf 'PASS: real dirty-worktree pull failure preserves changes\n'
+
+new_fixture pull-failure
+remote_change
+before="$(head_commit)"
+export CW_TEST_FAIL_GIT_COMMAND=pull
+if run_watch --quiet --force-reset; then fail 'injected pull failure succeeded'; fi
+unset CW_TEST_FAIL_GIT_COMMAND
+[[ "$(head_commit)" == "$before" ]] || fail 'pull failure changed HEAD'
+grep -q 'Failed to pull.*no reset was attempted' "$work/output.log" || fail 'pull failure did not report no reset'
+printf 'PASS: pull failures never trigger reset\n'
+
+new_fixture fetch-failure
+local_change
+remote_change
+before="$(head_commit)"
+export CW_TEST_FAIL_GIT_COMMAND=fetch
+if run_watch --quiet --force-reset; then fail 'injected fetch failure succeeded'; fi
+unset CW_TEST_FAIL_GIT_COMMAND
+[[ "$(head_commit)" == "$before" ]] || fail 'fetch failure changed HEAD'
+grep -q 'Failed to fetch.*no reset was attempted' "$work/output.log" || fail 'fetch failure did not report no reset'
+printf 'PASS: fetch failures never trigger reset\n'
+
+new_fixture reset-failure
+local_change
+remote_change
+before="$(head_commit)"
+export CW_TEST_FAIL_GIT_COMMAND=reset
+if run_watch --quiet --force-reset; then fail 'injected reset failure succeeded'; fi
+unset CW_TEST_FAIL_GIT_COMMAND
+[[ "$(head_commit)" == "$before" ]] || fail 'injected reset failure changed HEAD'
+grep -q 'Reset to .* failed' "$work/output.log" || fail 'reset failure was not reported'
+printf 'PASS: reset failures are reported\n'
+
+new_fixture unrelated
+git -C "$fixture/author" checkout --quiet --orphan unrelated
+git -C "$fixture/author" rm --quiet -rf .
+printf 'unrelated\n' > "$fixture/author/unrelated"
+git -C "$fixture/author" add unrelated
+git -C "$fixture/author" commit --quiet -m unrelated
+branch="$(git -C "$fixture/target" symbolic-ref --short HEAD)"
+git -C "$fixture/author" push --quiet --force origin "HEAD:refs/heads/$branch"
+before="$(head_commit)"
+if run_watch --quiet --force-reset; then fail 'unrelated histories were reset'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'unrelated histories changed HEAD'
+grep -q 'no common ancestor' "$work/output.log" || fail 'unrelated histories were not explained'
+printf 'PASS: unrelated histories never trigger reset\n'
