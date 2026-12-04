@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script="$test_dir/../container-watch.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export PATH="$test_dir/bin:$PATH"
+export CW_TEST_DOCKER_LOG="$work/docker.log"
+export CW_TEST_FAIL_UP_FILE="$work/fail-up"
+export CW_TEST_FAIL_HEALTH_FILE="$work/fail-health"
+export CW_TEST_NO_RUNNING_FILE="$work/no-running"
+export CW_TEST_STOP_ON_FAILURE_FILE="$work/stop-on-failure"
+export GIT_CONFIG_NOSYSTEM=1
+export HOME="$work/home"
+mkdir "$HOME"
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+new_fixture() {
+  local name="$1"
+  local fixture="$work/$name"
+  mkdir "$fixture"
+  git init --quiet --bare "$fixture/origin.git"
+  git clone --quiet "$fixture/origin.git" "$fixture/author" 2>/dev/null
+  git -C "$fixture/author" config user.name 'Container Watch Test'
+  git -C "$fixture/author" config user.email test@example.invalid
+  mkdir "$fixture/author/project" "$fixture/author/other"
+  printf 'services:\n  app:\n    image: example:one\n  stopped:\n    image: example:one\n' > "$fixture/author/project/compose.yml"
+  printf 'services:\n  app:\n    image: example:one\n' > "$fixture/author/other/compose.yml"
+  git -C "$fixture/author" add .
+  git -C "$fixture/author" commit --quiet -m initial
+  git -C "$fixture/author" push --quiet -u origin HEAD
+  git clone --quiet "$fixture/origin.git" "$fixture/target"
+}
+
+push_change() {
+  local fixture="$1"
+  printf 'services:\n  app:\n    image: example:two\n  stopped:\n    image: example:one\n' > "$fixture/author/project/compose.yml"
+  git -C "$fixture/author" add .
+  git -C "$fixture/author" commit --quiet -m update
+  git -C "$fixture/author" push --quiet
+}
+
+run_watch() {
+  local target="${2:-$1/target}"
+  bash "$script" --quiet --force-run --target "$target" > "$1/output.log" 2>&1
+}
+
+up_count() {
+  grep -Ec $'\tcompose (.* )?up (-d|--no-deps)' "$CW_TEST_DOCKER_LOG" || true
+}
+
+new_fixture normal
+push_change "$work/normal"
+run_watch "$work/normal" || fail 'normal update returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'pushed project change did not deploy exactly once'
+grep -Eq $'\tcompose (.* )?up .* app($| )' "$CW_TEST_DOCKER_LOG" || fail 'update did not select the previously running service'
+if grep -Eq $'\tcompose (.* )?up .* stopped($| )' "$CW_TEST_DOCKER_LOG"; then
+  fail 'update selected a stopped service'
+fi
+run_watch "$work/normal" || fail 'unchanged rerun returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'unchanged rerun redeployed the project'
+printf 'PASS: pushed change and unchanged rerun\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture retry
+push_change "$work/retry"
+touch "$CW_TEST_FAIL_UP_FILE"
+touch "$CW_TEST_STOP_ON_FAILURE_FILE"
+if run_watch "$work/retry"; then
+  fail 'failed deployment returned success'
+fi
+rm "$CW_TEST_FAIL_UP_FILE"
+rm "$CW_TEST_STOP_ON_FAILURE_FILE"
+run_watch "$work/retry" || fail 'retry returned an error'
+[[ "$(up_count)" == 2 ]] || fail 'failed deployment was not retried'
+run_watch "$work/retry" || fail 'post-retry rerun returned an error'
+[[ "$(up_count)" == 2 ]] || fail 'successful retry was deployed again'
+printf 'PASS: failed deployment retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture health
+push_change "$work/health"
+touch "$CW_TEST_FAIL_HEALTH_FILE"
+if run_watch "$work/health"; then
+  fail 'failed health inspection returned success'
+fi
+rm "$CW_TEST_FAIL_HEALTH_FILE"
+run_watch "$work/health" || fail 'health inspection retry returned an error'
+[[ "$(up_count)" == 2 ]] || fail 'failed health inspection did not leave the update pending'
+printf 'PASS: failed health inspection retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture multiple
+mkdir "$work/multiple/author/project/config"
+printf 'updated\n' > "$work/multiple/author/project/config/app.conf"
+printf 'services:\n  app:\n    image: example:two\n' > "$work/multiple/author/other/compose.yml"
+git -C "$work/multiple/author" add .
+git -C "$work/multiple/author" commit --quiet -m 'update both projects'
+git -C "$work/multiple/author" push --quiet
+printf 'other\n' > "$CW_TEST_FAIL_UP_FILE"
+if run_watch "$work/multiple"; then
+  fail 'partial project failure returned success'
+fi
+rm "$CW_TEST_FAIL_UP_FILE"
+run_watch "$work/multiple" || fail 'partial project retry returned an error'
+project_up_count="$(grep -Ec $'/project\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)"
+other_up_count="$(grep -Ec $'/other\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)"
+[[ "$project_up_count" == 1 ]] || fail 'successful nested change was not deployed exactly once'
+[[ "$other_up_count" == 2 ]] || fail 'failed project was not retried independently'
+printf 'PASS: nested changes and independent project retries\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture subdirectory
+run_watch "$work/subdirectory" "$work/subdirectory/target/project" || fail 'initial subdirectory run returned an error'
+[[ "$(up_count)" == 0 ]] || fail 'initial unchanged checkout deployed a project'
+push_change "$work/subdirectory"
+run_watch "$work/subdirectory" "$work/subdirectory/target/project" || fail 'subdirectory update returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'subdirectory target did not deploy its changed project'
+printf 'PASS: first run and repository subdirectory target\n'

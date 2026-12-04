@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script="$test_dir/../container-watch.sh"
+export CW_TEST_REAL_DOCKER="$(command -v docker)"
+
+if ! "$CW_TEST_REAL_DOCKER" image inspect busybox:latest >/dev/null 2>&1; then
+  printf 'SKIP: busybox:latest is not available locally\n'
+  exit 0
+fi
+
+work="$(mktemp -d)"
+unset COMPOSE_PROJECT_NAME
+export CW_TEST_PROJECT_NAME="containerwatchtest${BASHPID}${RANDOM}"
+export PATH="$test_dir/integration-bin:$PATH"
+compose_file="$work/target/project/compose.yml"
+cleanup() {
+  if [[ -f "$compose_file" ]]; then
+    "$CW_TEST_REAL_DOCKER" compose -f "$compose_file" down --remove-orphans >/dev/null 2>&1 || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  if [[ -f "$work/output.log" ]]; then
+    cat "$work/output.log" >&2
+  fi
+  exit 1
+}
+
+write_compose() {
+  local revision="$1"
+  local health="$2"
+  {
+    printf '%s\n' 'name: ${CW_TEST_PROJECT_NAME}' 'services:' '  app:' '    image: busybox:latest' '    command: sleep 3600' '    labels:' "      test.revision: $revision"
+    if [[ "$health" == unhealthy ]]; then
+      printf '%s\n' '    healthcheck:' '      test: ["CMD", "false"]' '      interval: 1s' '      timeout: 1s' '      retries: 1'
+    fi
+    printf '%s\n' '  stopped:' '    image: busybox:latest' '    command: sleep 3600'
+  } > "$work/author/project/compose.yml"
+}
+
+commit_change() {
+  git -C "$work/author" add .
+  git -C "$work/author" commit --quiet -m "$1"
+  git -C "$work/author" push --quiet
+}
+
+run_watch() {
+  bash "$script" --quiet --force-run --target "$work/target" > "$work/output.log" 2>&1
+}
+
+git init --quiet --bare "$work/origin.git"
+git clone --quiet "$work/origin.git" "$work/author" 2>/dev/null
+git -C "$work/author" config user.name 'Container Watch Test'
+git -C "$work/author" config user.email test@example.invalid
+mkdir "$work/author/project"
+write_compose initial healthy
+git -C "$work/author" add .
+git -C "$work/author" commit --quiet -m initial
+git -C "$work/author" push --quiet -u origin HEAD
+git clone --quiet "$work/origin.git" "$work/target"
+"$CW_TEST_REAL_DOCKER" compose -f "$compose_file" up -d --pull never app
+
+write_compose updated healthy
+commit_change update
+run_watch || fail 'normal update failed'
+container_id="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)"
+revision="$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")"
+[[ "$revision" == updated ]] || fail 'running container did not receive the update'
+running_services="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps --status running --services)"
+[[ "$running_services" == app ]] || fail 'a previously stopped service was started'
+run_watch || fail 'unchanged rerun failed'
+[[ "$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)" == "$container_id" ]] || fail 'unchanged rerun recreated the container'
+printf 'PASS: real Compose update and stopped-service preservation\n'
+
+write_compose unhealthy unhealthy
+commit_change unhealthy
+if run_watch; then
+  fail 'unhealthy deployment returned success'
+fi
+container_id="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)"
+[[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{.State.Health.Status}}' "$container_id")" == unhealthy ]] || fail 'test container did not become unhealthy'
+write_compose recovered healthy
+commit_change recover
+run_watch || fail 'recovery after unhealthy deployment failed'
+container_id="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)"
+[[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")" == recovered ]] || fail 'pending deployment did not recover'
+printf 'PASS: real Compose unhealthy deployment and recovery\n'

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf '%s\t%s\n' "$PWD" "$*" >> "$CW_TEST_DOCKER_LOG"
+
+if [[ "$1" == compose && "${2:-}" == version ]]; then
+  exit 0
+fi
+
+if [[ "$1" == inspect ]]; then
+  if [[ -e "$CW_TEST_FAIL_HEALTH_FILE" ]]; then
+    exit 1
+  fi
+  printf 'running healthy\n'
+  exit 0
+fi
+
+if [[ "$1" != compose ]]; then
+  exit 1
+fi
+
+shift
+if [[ "${1:-}" == -f ]]; then
+  shift 2
+fi
+
+case "${1:-}" in
+  ps)
+    if [[ -e "$CW_TEST_NO_RUNNING_FILE" ]]; then
+      exit 0
+    fi
+    if [[ " $* " == *" --format json "* ]]; then
+      if [[ -e "$CW_TEST_FAIL_HEALTH_FILE" ]]; then
+        exit 1
+      fi
+      printf '{"State":"running","Health":"healthy"}\n'
+    elif [[ " $* " == *" --services "* ]]; then
+      printf 'app\n'
+    else
+      printf 'container-id\n'
+    fi
+    ;;
+  pull)
+    ;;
+  up)
+    if [[ -e "$CW_TEST_FAIL_UP_FILE" ]] && { [[ ! -s "$CW_TEST_FAIL_UP_FILE" ]] || [[ "$PWD" == */"$(<"$CW_TEST_FAIL_UP_FILE")" ]]; }; then
+      if [[ -e "$CW_TEST_STOP_ON_FAILURE_FILE" ]]; then
+        touch "$CW_TEST_NO_RUNNING_FILE"
+      fi
+      exit 1
+    fi
+    rm -f "$CW_TEST_NO_RUNNING_FILE"
+    ;;
+  *)
+    printf 'Unexpected Docker command: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac
