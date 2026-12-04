@@ -571,6 +571,25 @@ redeploy_project() {
   log_success "Updated $project_name"
 }
 
+redeploy_for_image_issue() {
+  local compose_file="$1"
+  local project_name="$2"
+  local yn=""
+
+  if [[ "$QUIET" == true ]]; then
+    redeploy_project "$compose_file" "$project_name"
+    return
+  fi
+
+  if ! read -r -p "Redeploy project $project_name? [y/N] " yn; then
+    yn=""
+  fi
+
+  case "$yn" in
+    [Yy]*) redeploy_project "$compose_file" "$project_name" ;;
+  esac
+}
+
 check_images() {
   log_info "Checking image consistency --check-images enabled"
 
@@ -578,7 +597,11 @@ check_images() {
     log_info "Image ID drift checks enabled for all image tags"
   fi
 
-  while read -r compose_file; do
+  local -a compose_files=()
+  mapfile -t compose_files < <(discover_projects)
+
+  local compose_file
+  for compose_file in "${compose_files[@]}"; do
     local dir
     dir="$(dirname "$compose_file")"
 
@@ -602,18 +625,25 @@ check_images() {
     local services
     services="$(docker compose -f "$compose_file" config --services)"
 
-    while read -r svc; do
+    local -a service_list=()
+    mapfile -t service_list <<< "$services"
+
+    local svc
+    for svc in "${service_list[@]}"; do
       [[ -z "$svc" ]] && continue
 
       log_info "Checking service: $project_name/$svc"
 
-      local cid
-      cid="$(docker compose -f "$compose_file" ps -q "$svc")"
+      local container_ids
+      container_ids="$(docker compose -f "$compose_file" ps --status running -q "$svc")"
 
-      if [[ -z "$cid" ]]; then
+      if [[ -z "$container_ids" ]]; then
         log_info "Skipping service $project_name/$svc (not running)"
         continue
       fi
+
+      local -a service_container_ids=()
+      mapfile -t service_container_ids <<< "$container_ids"
 
       local expected
       expected="$(get_expected_service_image "$compose_file" "$svc")"
@@ -628,62 +658,58 @@ check_images() {
         continue
       fi
 
+      local -a mismatched_ids=()
+      local container_id
       local actual
-      actual="$(docker inspect --format '{{.Config.Image}}' "$cid")"
+      for container_id in "${service_container_ids[@]}"; do
+        actual="$(docker inspect --format '{{.Config.Image}}' "$container_id")"
+        log_info "Image compare for $project_name/$svc replica $container_id"
+        log_info "Expected image: $expected"
+        log_info "Running image:  $actual"
+        if [[ "$expected" != "$actual" ]]; then
+          mismatched_ids+=("$container_id:$actual")
+        fi
+      done
 
-      log_info "Image compare for $project_name/$svc"
-      log_info "Expected image: $expected"
-      log_info "Running image:  $actual"
-
-      if [[ "$expected" != "$actual" ]]; then
+      if [[ ${#mismatched_ids[@]} -gt 0 ]]; then
         echo -e "${RED}[MISMATCH]${NC} $svc"
         echo "expected: $expected"
-        echo "actual:   $actual"
+        for actual in "${mismatched_ids[@]}"; do
+          echo "replica:  ${actual%%:*}"
+          echo "actual:   ${actual#*:}"
+        done
 
-        if [[ "$QUIET" == true ]]; then
-          redeploy_project "$compose_file" "$project_name"
-        else
-          read -rp "Redeploy project $project_name? [y/N] " yn
-
-          case "$yn" in
-            [Yy]*)
-              redeploy_project "$compose_file" "$project_name"
-              ;;
-          esac
-        fi
+        redeploy_for_image_issue "$compose_file" "$project_name"
 
         break
       fi
 
       if [[ "$CHECK_ALL_IMAGE_IDS" == true ]] || is_latest_image "$expected"; then
-        local current_image_id
-        current_image_id="$(docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true)"
-
         log_info "Checking pulled image ID drift for $project_name/$svc ($expected)"
 
         if docker pull "$expected" >/dev/null 2>&1; then
           local latest_image_id
           latest_image_id="$(docker inspect --format '{{.Id}}' "$expected" 2>/dev/null || true)"
-
-          log_info "Current image ID: $current_image_id"
+          local -a drifted_ids=()
+          local current_image_id
+          for container_id in "${service_container_ids[@]}"; do
+            current_image_id="$(docker inspect --format '{{.Image}}' "$container_id" 2>/dev/null || true)"
+            log_info "Current image ID for $container_id: $current_image_id"
+            if [[ -n "$current_image_id" && -n "$latest_image_id" && "$current_image_id" != "$latest_image_id" ]]; then
+              drifted_ids+=("$container_id:$current_image_id")
+            fi
+          done
           log_info "Pulled image ID:  $latest_image_id"
 
-          if [[ -n "$current_image_id" && -n "$latest_image_id" && "$current_image_id" != "$latest_image_id" ]]; then
+          if [[ ${#drifted_ids[@]} -gt 0 ]]; then
             echo -e "${YELLOW}[LATEST]${NC} $svc is not using the latest image digest"
-            echo "current id: $current_image_id"
+            for actual in "${drifted_ids[@]}"; do
+              echo "replica:    ${actual%%:*}"
+              echo "current id: ${actual#*:}"
+            done
             echo "latest id:  $latest_image_id"
 
-            if [[ "$QUIET" == true ]]; then
-              redeploy_project "$compose_file" "$project_name"
-            else
-              read -rp "Redeploy project $project_name? [y/N] " yn
-
-              case "$yn" in
-                [Yy]*)
-                  redeploy_project "$compose_file" "$project_name"
-                  ;;
-              esac
-            fi
+            redeploy_for_image_issue "$compose_file" "$project_name"
 
             break
           fi
@@ -693,10 +719,10 @@ check_images() {
       else
         log_info "Skipping image ID drift check for $project_name/$svc (pinned tag and --check-all-image-ids not set)"
       fi
-    done <<< "$services"
+    done
 
     log_info "Finished checking project: $project_name"
-  done < <(discover_projects)
+  done
 }
 
 main_update_flow() {

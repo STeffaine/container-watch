@@ -9,6 +9,27 @@ fi
 
 if [[ "$1" == inspect ]]; then
   container_id="${@: -1}"
+  format="${3:-}"
+  if [[ "$format" == '{{.Config.Image}}' ]]; then
+    if [[ "$container_id" == "${CW_TEST_IMAGE_MISMATCH_ID:-}" ]]; then
+      printf '%s\n' "${CW_TEST_IMAGE_ACTUAL:-example:old}"
+    else
+      printf '%s\n' "${CW_TEST_EXPECTED_IMAGE:-example:one}"
+    fi
+    exit 0
+  fi
+  if [[ "$format" == '{{.Image}}' ]]; then
+    if [[ "$container_id" == "${CW_TEST_DRIFT_CONTAINER_ID:-}" ]]; then
+      printf '%s\n' "${CW_TEST_DRIFT_CURRENT_ID:-image-old}"
+    else
+      printf '%s\n' "${CW_TEST_CURRENT_IMAGE_ID:-image-current}"
+    fi
+    exit 0
+  fi
+  if [[ "$format" == '{{.Id}}' ]]; then
+    printf '%s\n' "${CW_TEST_LATEST_IMAGE_ID:-image-current}"
+    exit 0
+  fi
   if [[ -e "$CW_TEST_FAIL_HEALTH_FILE" || "$container_id" == "${CW_TEST_FAIL_INSPECT_ID:-}" ]]; then
     exit 1
   fi
@@ -25,6 +46,10 @@ if [[ "$1" == inspect ]]; then
   exit 0
 fi
 
+if [[ "$1" == pull ]]; then
+  exit 0
+fi
+
 if [[ "$1" != compose ]]; then
   exit 1
 fi
@@ -35,6 +60,13 @@ if [[ "${1:-}" == -f ]]; then
 fi
 
 case "${1:-}" in
+  config)
+    if [[ "${2:-}" == --services ]]; then
+      printf 'app\n'
+    else
+      printf 'services:\n  app:\n    image: %s\n' "${CW_TEST_EXPECTED_IMAGE:-example:one}"
+    fi
+    ;;
   ps)
     if [[ -e "$CW_TEST_NO_RUNNING_FILE" ]]; then
       exit 0

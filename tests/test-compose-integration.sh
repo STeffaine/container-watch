@@ -53,6 +53,10 @@ run_watch() {
   bash "$script" --quiet --force-run --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1
 }
 
+run_image_check() {
+  bash "$script" --quiet --force-run --check-images --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1
+}
+
 git init --quiet --bare "$work/origin.git"
 git clone --quiet "$work/origin.git" "$work/author" 2>/dev/null
 git -C "$work/author" config user.name 'Container Watch Test'
@@ -64,6 +68,8 @@ git -C "$work/author" commit --quiet -m initial
 git -C "$work/author" push --quiet -u origin HEAD
 git clone --quiet "$work/origin.git" "$work/target"
 "$CW_TEST_REAL_DOCKER" compose -f "$compose_file" up -d --pull never --scale app=2 app
+run_image_check || fail 'scaled running replicas failed image consistency check'
+printf 'PASS: real Compose scaled replica image check\n'
 
 write_compose updated healthy
 commit_change update

@@ -7,7 +7,7 @@ A utility script for automatically updating and managing multiple Docker Compose
 - ✅ Auto-update running projects when files under their directories change.
 - ✅ Only selects services that are already running for updates.
 - ✅ `--force-all` option to force an update of all currently running projects.
-- ✅ `--check-images` option to detect image mismatches between running containers and `docker-compose.yml`, and redeploy mismatched services.
+- ✅ `--check-images` option to inspect every running replica for image mismatches and redeploy a project when requested.
 - ✅ Git-integrated diff checking with per-project deployment checkpoints.
 - ✅ Color-coded logs for easy readability.
 
@@ -45,10 +45,20 @@ To check for image mismatches between running containers and `docker-compose.yml
 bash ./container-watch.sh --check-images
 ```
 
+Image checks compare each running replica, so mixed image names or image IDs in
+a scaled service are detected. In interactive mode, `y` redeploys the project;
+any other answer leaves it unchanged. `--quiet` keeps the existing
+noninteractive behavior and redeploys on a detected mismatch. Image-ID checks
+pull only moving `latest` tags by default; `--check-all-image-ids` opts other
+tags in. `--ignore-images` and `--ignore-project` exclude matching images or
+projects from these checks.
+
 ## Options
 
 - `--force-all`: Force a full redeploy of all docker-compose projects that are currently running.
 - `--check-images`: Check for image mismatches between running containers and `docker-compose.yml`.
+- `--ignore-images IMG...`: Skip checks for the listed image references.
+- `--ignore-project PROJ...`: Skip checks for the listed Compose project directory names.
 - `--check-all-image-ids`: With `--check-images`, pull and compare image IDs for all tags (not only moving tags like `latest`).
 - `--health-timeout N`: Maximum seconds to wait for selected replicas to become ready (default: `60`; `0` checks once).
 - `--health-interval N`: Seconds between readiness checks (default: `2`; must be positive).
@@ -103,7 +113,10 @@ bash tests/test-compose-integration.sh
 
 The integration test requires a working Docker daemon, the Compose plugin, and
 `busybox:latest` already available locally. It skips if the image is missing,
-intercepts image pulls, and removes its uniquely named test project afterward.
+intercepts image pulls, checks two running replicas, and removes its uniquely
+named test project afterward. The isolated test-double suite also verifies
+mixed replica image names, image-ID drift, interactive answers, quiet mode,
+and image/project exclusions.
 
 ## Limitations
 
@@ -114,7 +127,9 @@ intercepts image pulls, and removes its uniquely named test project afterward.
 - Readiness only checks container running/health status; it cannot establish
     application-level readiness, and it does not automatically roll back an
     unsuccessful deployment.
-- Image mismatch detection assumes standard Compose configuration formats.
+- Image mismatch detection assumes standard Compose configuration formats;
+    image-ID drift checks pull moving tags by default, or all tags when
+    `--check-all-image-ids` is set.
 - Changes to shared files outside a project directory do not trigger that
     project's update. Handling deleted projects and removed services is not yet
     defined.

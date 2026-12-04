@@ -53,6 +53,13 @@ run_watch() {
   bash "$script" --quiet --force-run --health-timeout "$health_timeout" --health-interval 1 --target "$target" > "$1/output.log" 2>&1
 }
 
+run_image_check() {
+  local fixture="$1"
+  local answer="$2"
+  shift 2
+  printf '%s\n' "$answer" | bash "$script" --force-run --target "$fixture/target" --check-images --ignore-project other "$@" > "$fixture/image-check.log" 2>&1
+}
+
 up_count() {
   grep -Ec $'\tcompose (.* )?up (-d|--no-deps)' "$CW_TEST_DOCKER_LOG" || true
 }
@@ -175,3 +182,56 @@ push_change "$work/subdirectory"
 run_watch "$work/subdirectory" "$work/subdirectory/target/project" || fail 'subdirectory update returned an error'
 [[ "$(up_count)" == 1 ]] || fail 'subdirectory target did not deploy its changed project'
 printf 'PASS: first run and repository subdirectory target\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_REPLICAS=2
+export CW_TEST_IMAGE_MISMATCH_ID=container-id-2
+export CW_TEST_IMAGE_ACTUAL=example:old
+new_fixture image-no
+run_image_check "$work/image-no" n || fail 'negative image mismatch prompt returned an error'
+[[ "$(up_count)" == 0 ]] || fail 'negative image mismatch answer redeployed the project'
+grep -q 'inspect --format {{.Config.Image}} container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first running replica image was not inspected'
+grep -q 'inspect --format {{.Config.Image}} container-id-2' "$CW_TEST_DOCKER_LOG" || fail 'second running replica image was not inspected'
+if grep -q $'\tpull example:one' "$CW_TEST_DOCKER_LOG"; then
+  fail 'a name mismatch triggered an unnecessary image pull'
+fi
+printf 'PASS: mixed replica mismatch and negative prompt answer\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture image-yes
+run_image_check "$work/image-yes" y || fail 'positive image mismatch prompt returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'positive image mismatch answer did not redeploy exactly once'
+grep -q 'inspect --format {{.Config.Image}} container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first replica was skipped before mismatch handling'
+grep -q 'inspect --format {{.Config.Image}} container-id-2' "$CW_TEST_DOCKER_LOG" || fail 'mixed second replica was not inspected'
+printf 'PASS: positive mismatch prompt answer\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+unset CW_TEST_IMAGE_MISMATCH_ID CW_TEST_IMAGE_ACTUAL
+export CW_TEST_EXPECTED_IMAGE=example:latest
+export CW_TEST_DRIFT_CONTAINER_ID=container-id-2
+export CW_TEST_DRIFT_CURRENT_ID=image-old
+new_fixture image-drift
+run_image_check "$work/image-drift" '' --quiet || fail 'quiet image-ID drift check returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'quiet image-ID drift did not redeploy exactly once'
+image_pull_count="$(grep -c $'\tpull example:latest' "$CW_TEST_DOCKER_LOG" || true)"
+[[ "$image_pull_count" == 1 ]] || fail 'image-ID drift did not perform exactly one allowed tag pull'
+grep -q 'inspect --format {{.Image}} container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first replica image ID was not inspected'
+grep -q 'inspect --format {{.Image}} container-id-2' "$CW_TEST_DOCKER_LOG" || fail 'second replica image ID drift was not inspected'
+printf 'PASS: scaled image-ID drift and quiet redeployment\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_EXPECTED_IMAGE=example:one
+new_fixture ignored-project
+run_image_check "$work/ignored-project" '' --ignore-project project || fail 'ignored project image check returned an error'
+if grep -q 'inspect --format' "$CW_TEST_DOCKER_LOG"; then
+  fail 'ignored project performed replica image inspection'
+fi
+new_fixture ignored-image
+run_image_check "$work/ignored-image" '' --ignore-images example:one || fail 'ignored image check returned an error'
+if grep -q 'inspect --format' "$CW_TEST_DOCKER_LOG"; then
+  fail 'ignored image performed replica image inspection'
+fi
+[[ "$(up_count)" == 0 ]] || fail 'an excluded image or project was redeployed'
+printf 'PASS: image and project exclusions\n'
+unset CW_TEST_IMAGE_MISMATCH_ID CW_TEST_IMAGE_ACTUAL CW_TEST_EXPECTED_IMAGE CW_TEST_DRIFT_CONTAINER_ID CW_TEST_DRIFT_CURRENT_ID
+export CW_TEST_REPLICAS=1
