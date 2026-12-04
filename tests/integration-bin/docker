@@ -6,9 +6,15 @@ if [[ "${1:-}" == pull ]]; then
 fi
 
 if [[ "${1:-}" == compose ]]; then
-  if [[ "${2:-}" == pull || ( "${2:-}" == -f && "${4:-}" == pull ) ]]; then
+  original_args=("$@")
+  shift
+  while [[ "${1:-}" == -f ]]; do
+    shift 2
+  done
+  if [[ "${1:-}" == pull ]]; then
     exit 0
   fi
+  set -- "${original_args[@]}"
 fi
 
 exec "$CW_TEST_REAL_DOCKER" "$@"

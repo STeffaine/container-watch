@@ -294,6 +294,55 @@ other_up_count="$(grep -Ec $'/other\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" ||
 printf 'PASS: nested changes and independent project retries\n'
 
 : > "$CW_TEST_DOCKER_LOG"
+for compose_name in compose.yml compose.yaml docker-compose.yml docker-compose.yaml; do
+  fixture_name="filename-${compose_name//./-}"
+  new_fixture "$fixture_name"
+  if [[ "$compose_name" == compose.yml ]]; then
+    push_change "$work/$fixture_name"
+  else
+    git -C "$work/$fixture_name/author" mv project/compose.yml "project/$compose_name"
+    git -C "$work/$fixture_name/author" commit --quiet -m "use $compose_name"
+    git -C "$work/$fixture_name/author" push --quiet
+  fi
+  run_watch "$work/$fixture_name" || fail "supported primary filename $compose_name was not deployed"
+  [[ "$(up_count)" == 1 ]] || fail "$compose_name was not treated as one project"
+  grep -q -- "-f .*project/$compose_name" "$CW_TEST_DOCKER_LOG" || fail "$compose_name was not passed to Compose"
+  : > "$CW_TEST_DOCKER_LOG"
+done
+printf 'PASS: supported primary Compose filenames\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture ambiguous-bases
+printf 'services:\n  app:\n    image: example:one\n' > "$work/ambiguous-bases/author/project/docker-compose.yaml"
+git -C "$work/ambiguous-bases/author" add .
+git -C "$work/ambiguous-bases/author" commit --quiet -m 'add competing compose base'
+git -C "$work/ambiguous-bases/author" push --quiet
+if run_watch "$work/ambiguous-bases"; then
+  fail 'multiple primary files in one directory were silently selected'
+fi
+if ! grep -q 'Multiple primary Compose files found' "$work/ambiguous-bases/output.log"; then
+  cat "$work/ambiguous-bases/output.log" >&2
+  fail 'ambiguous primary files were not explained'
+fi
+if grep -Eq $'\tcompose .* (pull|up) ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'ambiguous directory performed a Compose deployment'
+fi
+printf 'PASS: multiple primary files fail without deployment\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture compose-override
+printf 'services:\n  app:\n    labels:\n      test.override: enabled\n' > "$work/compose-override/author/project/compose.override.yml"
+git -C "$work/compose-override/author" add .
+git -C "$work/compose-override/author" commit --quiet -m 'add compose override'
+git -C "$work/compose-override/author" push --quiet
+run_watch "$work/compose-override" || fail 'matching Compose override was not deployed'
+[[ "$(up_count)" == 1 ]] || fail 'primary and override were processed as multiple projects'
+for operation in config ps pull up; do
+  grep -Eq $'\tcompose -f .*project/compose.yml -f .*project/compose.override.yml .*'"$operation" "$CW_TEST_DOCKER_LOG" || fail "$operation did not use both the primary and override files"
+done
+printf 'PASS: Compose override is consistent across operations\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 new_fixture subdirectory
 run_watch "$work/subdirectory" "$work/subdirectory/target/project" || fail 'initial subdirectory run returned an error'
 [[ "$(up_count)" == 0 ]] || fail 'initial unchanged checkout deployed a project'

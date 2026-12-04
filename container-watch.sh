@@ -350,7 +350,7 @@ get_expected_service_image() {
   local compose_file="$1"
   local service_name="$2"
 
-  docker compose -f "$compose_file" config 2>/dev/null | awk -v svc="$service_name" '
+  run_compose "$compose_file" config 2>/dev/null | awk -v svc="$service_name" '
     /^services:[[:space:]]*$/ {
       in_services=1
       in_target=0
@@ -413,19 +413,104 @@ load_project_env_options() {
 discover_projects() {
   local max_file_depth
   local projects
+  local compose_file
+  local compose_dir
+  local compose_name
+  local expected_override
+  local candidate
+  local project_dir
+  local override_file
+  local -a primary_order=()
+  local -A primary_by_dir=()
+  local -A primary_count_by_dir=()
+  local -A override_by_dir=()
+  local -A override_count_by_dir=()
   max_file_depth=$((COMPOSE_SEARCH_DEPTH + 1))
 
   if ! projects="$(find . -maxdepth "$max_file_depth" -type f \( \
     -name "docker-compose.yml" -o \
     -name "docker-compose.yaml" -o \
     -name "compose.yml" -o \
-    -name "compose.yaml" \
+    -name "compose.yaml" -o \
+    -name "docker-compose.override.yml" -o \
+    -name "docker-compose.override.yaml" -o \
+    -name "compose.override.yml" -o \
+    -name "compose.override.yaml" \
   \))"; then
     log_error "Project discovery failed under $TARGET_DIR" >&2
     return 1
   fi
 
-  printf '%s\n' "$projects"
+  while IFS= read -r candidate; do
+    [[ -z "$candidate" ]] && continue
+    compose_dir="${candidate%/*}"
+    compose_name="${candidate##*/}"
+    case "$compose_name" in
+      compose.yml|compose.yaml|docker-compose.yml|docker-compose.yaml)
+        primary_order+=("$candidate")
+        primary_by_dir["$compose_dir"]="$candidate"
+        primary_count_by_dir["$compose_dir"]=$(( ${primary_count_by_dir[$compose_dir]:-0} + 1 ))
+        ;;
+      compose.override.yml|compose.override.yaml|docker-compose.override.yml|docker-compose.override.yaml)
+        override_by_dir["$compose_dir"]="$candidate"
+        override_count_by_dir["$compose_dir"]=$(( ${override_count_by_dir[$compose_dir]:-0} + 1 ))
+        ;;
+    esac
+  done <<< "$projects"
+
+  for compose_file in "${primary_order[@]}"; do
+    compose_dir="${compose_file%/*}"
+    if (( primary_count_by_dir[$compose_dir] > 1 )); then
+      log_error "Multiple primary Compose files found in $compose_dir; keep one primary and use its matching .override file for shared configuration" >&2
+      return 1
+    fi
+    if (( ${override_count_by_dir[$compose_dir]:-0} > 1 )); then
+      log_error "Multiple Compose override files found in $compose_dir; keep only the matching .override file" >&2
+      return 1
+    fi
+
+    compose_name="${compose_file##*/}"
+    case "$compose_name" in
+      compose.yml) expected_override="$compose_dir/compose.override.yml" ;;
+      compose.yaml) expected_override="$compose_dir/compose.override.yaml" ;;
+      docker-compose.yml) expected_override="$compose_dir/docker-compose.override.yml" ;;
+      docker-compose.yaml) expected_override="$compose_dir/docker-compose.override.yaml" ;;
+    esac
+    override_file="${override_by_dir[$compose_dir]:-}"
+    if [[ -n "$override_file" && "$override_file" != "$expected_override" ]]; then
+      log_error "Compose override $override_file does not match primary $compose_file; use $expected_override" >&2
+      return 1
+    fi
+    printf '%s\n' "$compose_file"
+  done
+
+  for project_dir in "${!override_by_dir[@]}"; do
+    if [[ -z "${primary_by_dir[$project_dir]:-}" ]]; then
+      log_error "Compose override has no primary file in $project_dir: ${override_by_dir[$project_dir]}" >&2
+      return 1
+    fi
+  done
+}
+
+run_compose() {
+  local compose_file="$1"
+  shift
+  local compose_dir="${compose_file%/*}"
+  local compose_name="${compose_file##*/}"
+  local override_file=""
+  local -a compose_args=(-f "$compose_file")
+
+  case "$compose_name" in
+    compose.yml) override_file="$compose_dir/compose.override.yml" ;;
+    compose.yaml) override_file="$compose_dir/compose.override.yaml" ;;
+    docker-compose.yml) override_file="$compose_dir/docker-compose.override.yml" ;;
+    docker-compose.yaml) override_file="$compose_dir/docker-compose.override.yaml" ;;
+  esac
+  if [[ -f "$override_file" ]]; then
+    compose_args+=(-f "$override_file")
+  fi
+
+  docker compose "${compose_args[@]}" "$@"
 }
 
 write_checkpoint() {
@@ -483,7 +568,7 @@ project_running() {
   local compose_file="$1"
   local containers
 
-  if ! containers="$(docker compose -f "$compose_file" ps -q --status running)"; then
+  if ! containers="$(run_compose "$compose_file" ps -q --status running)"; then
     log_error "Unable to determine running containers for $compose_file"
     return 2
   fi
@@ -522,7 +607,7 @@ verify_health() {
       service="${services[$service_index]}"
       expected_count="${expected_counts[$service_index]}"
 
-      if ! container_ids="$(docker compose -f "$compose_file" ps --all -q "$service")"; then
+      if ! container_ids="$(run_compose "$compose_file" ps --all -q "$service")"; then
         ready=false
         reason="Unable to list containers for service $service"
         continue
@@ -588,7 +673,7 @@ redeploy_project() {
   local -a service_expectations=()
   local -a configured_service_list=()
 
-  if ! configured_services="$(docker compose -f "$compose_path" config --services)"; then
+  if ! configured_services="$(run_compose "$compose_path" config --services)"; then
     log_error "Unable to inspect configured services for project $project_name"
     return 1
   fi
@@ -604,7 +689,7 @@ redeploy_project() {
         service_count="${pending_entry#*=}"
       else
         service="$pending_entry"
-        service_ids="$(docker compose -f "$compose_path" ps --status running -q "$service")"
+        service_ids="$(run_compose "$compose_path" ps --status running -q "$service")"
         service_count=1
         if [[ -n "$service_ids" ]]; then
           service_id_array=()
@@ -627,7 +712,7 @@ redeploy_project() {
     done > "$temporary"
     mv "$temporary" "$pending_file"
   else
-    services="$(docker compose -f "$compose_path" ps --services --status running)"
+    services="$(run_compose "$compose_path" ps --services --status running)"
     if [[ -z "$services" ]]; then
       log_info "No running services for project: $project_name"
       return 0
@@ -639,7 +724,7 @@ redeploy_project() {
         continue
       fi
       selected_running_services+=("$service")
-      service_ids="$(docker compose -f "$compose_path" ps --status running -q "$service")"
+      service_ids="$(run_compose "$compose_path" ps --status running -q "$service")"
       if [[ -z "$service_ids" ]]; then
         log_error "Unable to count running replicas for service: $service"
         return 1
@@ -678,16 +763,16 @@ redeploy_project() {
   (
     cd "$compose_dir"
 
-    if ! docker compose -f "$compose_path" pull "${running_services[@]}"; then
+    if ! run_compose "$compose_path" pull "${running_services[@]}"; then
       log_error "Image pull failed"
       exit 1
     fi
 
     if [[ ${#COMPOSE_DOWN_OPTIONS[@]} -gt 0 ]]; then
-      docker compose -f "$compose_path" down "${COMPOSE_DOWN_OPTIONS[@]}"
+      run_compose "$compose_path" down "${COMPOSE_DOWN_OPTIONS[@]}"
     fi
 
-    docker compose -f "$compose_path" up -d --no-deps \
+    run_compose "$compose_path" up -d --no-deps \
       "${COMPOSE_UP_OPTIONS[@]}" "${replica_scales[@]}" "${running_services[@]}"
 
     if ! verify_health "$compose_path" "${service_expectations[@]}"; then
@@ -764,7 +849,7 @@ check_images() {
     log_info "Project $project_name is running; checking services"
 
     local services
-    if ! services="$(docker compose -f "$compose_file" config --services)"; then
+    if ! services="$(run_compose "$compose_file" config --services)"; then
       log_error "Unable to inspect services for project $project_name"
       return 1
     fi
@@ -779,7 +864,7 @@ check_images() {
       log_info "Checking service: $project_name/$svc"
 
       local container_ids
-      if ! container_ids="$(docker compose -f "$compose_file" ps --status running -q "$svc")"; then
+      if ! container_ids="$(run_compose "$compose_file" ps --status running -q "$svc")"; then
         log_error "Unable to inspect running containers for $project_name/$svc"
         return 1
       fi

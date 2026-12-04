@@ -1,6 +1,6 @@
 # container-watch
 
-A utility script for automatically updating and managing multiple Docker Compose projects in a monorepo. Each project resides in its own subdirectory with a `docker-compose.yml` file.
+A utility script for automatically updating and managing multiple Docker Compose projects in a monorepo. Each project resides in its own subdirectory with one supported primary Compose file.
 
 ## Features
 
@@ -18,11 +18,12 @@ The monorepo in which you want to run `container-watch` should have the followin
 ```
 .
 ├── project1
-│   └── docker-compose.yml
+│   ├── compose.yaml
+│   └── compose.override.yaml
 ├── project2
 │   └── docker-compose.yml
 └── project3
-    └── docker-compose.yml
+    └── compose.yml
 ```
 
 ## Usage
@@ -75,6 +76,25 @@ projects from these checks.
 - Git
 - Bash
 
+## Compose File Selection
+
+Each directory is one Compose project. The primary file may be exactly one of
+`compose.yaml`, `compose.yml`, `docker-compose.yaml`, or `docker-compose.yml`.
+An optional override must use the matching name and extension:
+`compose.override.yaml`, `compose.override.yml`,
+`docker-compose.override.yaml`, or `docker-compose.override.yml`.
+Container-watch passes the primary and matching override together with repeated
+`-f` options to every Compose operation, including service/image inspection,
+pull, deployment, and readiness checks. A project with a primary and override
+is discovered and processed once.
+
+Discovery fails before Compose actions if a directory has multiple primary
+files, multiple overrides, an override that does not match the primary's name
+and extension, or an override without a primary. Choose one primary and move
+shared configuration into its matching override; container-watch does not
+guess which competing file is intended. Arbitrary extra Compose files and
+cross-directory `-f` layers are not discovered or merged.
+
 ## Update Behavior
 
 The first run uses the target checkout's commit before the pull as its baseline.
@@ -114,7 +134,8 @@ run `docker compose down` during a deployment. `down` removes project
 containers and networks; options such as `-v`/`--volumes` can also remove
 volumes. Do not configure those options unless that cleanup is intended.
 Without this setting, removed services and projects are never cleaned up by
-container-watch.
+container-watch. Compose file selection errors do not trigger cleanup or
+deployment.
 
 After updating, the script polls all Compose containers for each selected
 service, including stopped containers, until the expected replica count is
@@ -200,9 +221,11 @@ stopped-service preservation, unhealthy detection, and recovery.
 ## Limitations
 
 - By default, only looks one directory deep for compose files. Use `--depth` to customize discovery depth.
-- Discovers `docker-compose.yml`, `docker-compose.yaml`, `compose.yml`, and
-    `compose.yaml`. Multi-file Compose stacks and override handling are not yet
-    defined.
+- Supports one primary from `compose.yaml`, `compose.yml`,
+  `docker-compose.yaml`, or `docker-compose.yml`, plus only its same-name,
+  same-extension `.override` file. Competing or orphaned files cause discovery
+  to fail; arbitrary multi-file stacks and shared files outside the project
+  directory are unsupported.
 - Readiness only checks container running/health status; it cannot establish
     application-level readiness, and it does not automatically roll back an
     unsuccessful deployment.

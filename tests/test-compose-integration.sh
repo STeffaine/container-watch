@@ -15,9 +15,13 @@ unset COMPOSE_PROJECT_NAME
 export CW_TEST_PROJECT_NAME="containerwatchtest${BASHPID}${RANDOM}"
 export PATH="$test_dir/integration-bin:$PATH"
 compose_file="$work/target/project/compose.yml"
+override_file="$work/target/project/compose.override.yml"
+real_compose() {
+  "$CW_TEST_REAL_DOCKER" compose -f "$compose_file" -f "$override_file" "$@"
+}
 cleanup() {
   if [[ -f "$compose_file" ]]; then
-    "$CW_TEST_REAL_DOCKER" compose -f "$compose_file" down --remove-orphans >/dev/null 2>&1 || true
+    real_compose down --remove-orphans >/dev/null 2>&1 || true
   fi
   rm -rf "$work"
 }
@@ -64,27 +68,33 @@ git -C "$work/author" config user.email test@example.invalid
 mkdir "$work/author/project"
 write_compose initial healthy
 git -C "$work/author" add .
+printf 'services:\n  app:\n    labels:\n      test.override: applied\n' > "$work/author/project/compose.override.yml"
+git -C "$work/author" add .
 git -C "$work/author" commit --quiet -m initial
 git -C "$work/author" push --quiet -u origin HEAD
 git clone --quiet "$work/origin.git" "$work/target"
-"$CW_TEST_REAL_DOCKER" compose -f "$compose_file" up -d --pull never --scale app=2 app
+real_compose up -d --pull never --scale app=2 app
 run_image_check || fail 'scaled running replicas failed image consistency check'
+mapfile -t container_ids < <(real_compose ps -q app)
+for container_id in "${container_ids[@]}"; do
+  [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.override"}}' "$container_id")" == applied ]] || fail 'real Compose did not merge the selected override file'
+done
 printf 'PASS: real Compose scaled replica image check\n'
 
 write_compose updated healthy
 commit_change update
 run_watch || fail 'normal update failed'
-mapfile -t container_ids < <("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)
+mapfile -t container_ids < <(real_compose ps -q app)
 [[ ${#container_ids[@]} -eq 2 ]] || fail 'normal update did not preserve two app replicas'
 for container_id in "${container_ids[@]}"; do
   revision="$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")"
   [[ "$revision" == updated ]] || fail 'running replica did not receive the update'
 done
-running_services="$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps --status running --services)"
+running_services="$(real_compose ps --status running --services)"
 [[ "$running_services" == app ]] || fail 'a previously stopped service was started'
 updated_container_ids="${container_ids[*]}"
 run_watch || fail 'unchanged rerun failed'
-[[ "$("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app | xargs)" == "$updated_container_ids" ]] || fail 'unchanged rerun recreated the replicas'
+[[ "$(real_compose ps -q app | xargs)" == "$updated_container_ids" ]] || fail 'unchanged rerun recreated the replicas'
 printf 'PASS: real Compose scaled update and stopped-service preservation\n'
 
 write_compose unhealthy unhealthy
@@ -92,7 +102,7 @@ commit_change unhealthy
 if run_watch; then
   fail 'unhealthy deployment returned success'
 fi
-mapfile -t container_ids < <("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)
+mapfile -t container_ids < <(real_compose ps -q app)
 [[ ${#container_ids[@]} -eq 2 ]] || fail 'unhealthy deployment did not retain two replicas'
 for container_id in "${container_ids[@]}"; do
   [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{.State.Health.Status}}' "$container_id")" == unhealthy ]] || fail 'test replica did not become unhealthy'
@@ -100,7 +110,7 @@ done
 write_compose recovered healthy
 commit_change recover
 run_watch || fail 'recovery after unhealthy deployment failed'
-mapfile -t container_ids < <("$CW_TEST_REAL_DOCKER" compose -f "$compose_file" ps -q app)
+mapfile -t container_ids < <(real_compose ps -q app)
 [[ ${#container_ids[@]} -eq 2 ]] || fail 'recovery did not preserve two replicas'
 for container_id in "${container_ids[@]}"; do
   [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")" == recovered ]] || fail 'pending deployment did not recover all replicas'
