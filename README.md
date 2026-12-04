@@ -101,6 +101,18 @@ pending and eventually fail after `--health-timeout`. Polling uses
 one readiness check without waiting. This is container health readiness, not an
 application-level end-to-end check, and failure does not roll back containers.
 
+Project discovery and Docker running-state, container, or image inspection
+failures return a nonzero status; they are not treated as an empty project set
+or as no running containers. Image-ID drift checks pull moving `latest` tags by
+default, or other tags when `--check-all-image-ids` is set. A requested image
+pull failure fails the invocation with a nonzero status rather than reporting
+that no drift was found. Name mismatches do not trigger image pulls.
+
+Per-project deployment checkpoints are written only after all requested update,
+image-check, and pruning work succeeds. If any of those operations fails, the
+checkpoint remains at its prior commit, so changed projects remain eligible for
+retry on the next invocation.
+
 ## Git Synchronization
 
 The target must be on a branch with a configured upstream. The script fetches
@@ -151,7 +163,11 @@ The integration test requires a working Docker daemon, the Compose plugin, and
 intercepts image pulls, checks two running replicas, and removes its uniquely
 named test project afterward. The isolated test-double suite also verifies
 mixed replica image names, image-ID drift, interactive answers, quiet mode,
-and image/project exclusions.
+and image/project exclusions. It also injects discovery, running-state,
+container-inspection, and image-pull failures and verifies that changed projects
+remain eligible for retry. The local verification run passed `test-update.sh`,
+`test-git.sh`, and the real Compose integration test, including scaled replicas,
+stopped-service preservation, unhealthy detection, and recovery.
 
 ## Limitations
 
