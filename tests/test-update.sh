@@ -5,7 +5,8 @@ test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$test_dir/../container-watch.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export CW_TEST_REAL_FIND="$(command -v find)"
+CW_TEST_REAL_FIND="$(command -v find)"
+export CW_TEST_REAL_FIND
 export PATH="$test_dir/bin:$PATH"
 export CW_TEST_DOCKER_LOG="$work/docker.log"
 export CW_TEST_FAIL_UP_FILE="$work/fail-up"

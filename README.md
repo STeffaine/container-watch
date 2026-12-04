@@ -31,7 +31,7 @@ The monorepo in which you want to run `container-watch` should have the followin
 To run `container-watch` in a project, run the following command from the project's root directory with the correct permissions for `docker` and the git repository:
 
 ```bash
-bash ./container-watch.sh
+./container-watch.sh
 ```
 
 To force a full redeploy of all docker-compose projects that are currently running, run the following command:
@@ -191,12 +191,15 @@ the worktree checks.
 
 ## Tests
 
-Run the isolated Git and Docker test-double tests with:
+Run the local syntax, ShellCheck, direct-execution, and isolated Git/Docker
+test-double checks with:
 
 ```bash
-bash tests/test-update.sh
-bash tests/test-git.sh
+bash check.sh
 ```
+
+This check requires Bash, ShellCheck, and Git. It does not require Docker or
+pull images.
 
 To also exercise an isolated real Compose project with two replicas, run:
 
@@ -214,9 +217,11 @@ not selected for ordinary updates or pending retries, remaining services retain
 their saved replica count, and removed projects retain pending state without
 Compose cleanup. It also injects discovery, running-state, container-inspection,
 and image-pull failures and verifies that changed projects remain eligible for
-retry. The local verification run passed `test-update.sh`,
-`test-git.sh`, and the real Compose integration test, including scaled replicas,
-stopped-service preservation, unhealthy detection, and recovery.
+retry. The local check passed syntax validation, ShellCheck, direct execution,
+`test-update.sh`, and `test-git.sh`. The real Compose integration test also
+passed scaled-replica image checks, stopped-service preservation, unhealthy
+detection, and recovery. It was run using the already-local `busybox:latest`
+image; no image was pulled.
 
 ## Limitations
 

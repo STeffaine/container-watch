@@ -3,7 +3,8 @@ set -euo pipefail
 
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$test_dir/../container-watch.sh"
-export CW_TEST_REAL_DOCKER="$(command -v docker)"
+CW_TEST_REAL_DOCKER="$(command -v docker)"
+export CW_TEST_REAL_DOCKER
 
 if ! "$CW_TEST_REAL_DOCKER" image inspect busybox:latest >/dev/null 2>&1; then
   printf 'SKIP: busybox:latest is not available locally\n'
@@ -39,7 +40,7 @@ write_compose() {
   local revision="$1"
   local health="$2"
   {
-    printf '%s\n' 'name: ${CW_TEST_PROJECT_NAME}' 'services:' '  app:' '    image: busybox:latest' '    command: sleep 3600' '    labels:' "      test.revision: $revision"
+    printf '%s\n' "name: \${CW_TEST_PROJECT_NAME}" 'services:' '  app:' '    image: busybox:latest' '    command: sleep 3600' '    labels:' "      test.revision: $revision"
     if [[ "$health" == unhealthy ]]; then
       printf '%s\n' '    healthcheck:' '      test: ["CMD", "false"]' '      interval: 1s' '      timeout: 1s' '      retries: 1'
     fi

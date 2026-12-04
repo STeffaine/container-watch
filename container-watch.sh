@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # container-watch.sh
 
 set -euo pipefail
@@ -9,7 +10,6 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 TARGET_DIR="$(pwd)"
-REPO_ROOT=""
 LOCK_FILE="/tmp/container-watch.lock"
 COMPOSE_SEARCH_DEPTH=1
 SCRIPT_VERSION="1.2.1"
@@ -1077,7 +1077,6 @@ fi
 
 cd "$TARGET_DIR"
 TARGET_DIR="$(pwd)"
-REPO_ROOT="$TARGET_DIR"
 
 check_dependencies
 acquire_lock

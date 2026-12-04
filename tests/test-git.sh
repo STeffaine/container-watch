@@ -9,8 +9,9 @@ export HOME="$work/home"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
 export CW_TEST_DOCKER_LOG="$work/docker.log"
-export CW_REAL_GIT="$(command -v git)"
-export CW_TEST_REAL_FIND="$(command -v find)"
+CW_REAL_GIT="$(command -v git)"
+CW_TEST_REAL_FIND="$(command -v find)"
+export CW_REAL_GIT CW_TEST_REAL_FIND
 mkdir -p "$HOME" "$work/bin"
 cat > "$work/bin/git" <<'EOF'
 #!/usr/bin/env bash
