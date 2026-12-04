@@ -4,11 +4,11 @@ A utility script for automatically updating and managing multiple Docker Compose
 
 ## Features
 
-- ✅ Auto-redeploy services when `docker-compose.yml` changes.
-- ✅ Only updates services that are already running.
-- ✅ `--force-all` option to force pull and restart all currently running services.
+- ✅ Auto-update running projects when files under their directories change.
+- ✅ Only selects services that are already running for updates.
+- ✅ `--force-all` option to force an update of all currently running projects.
 - ✅ `--check-images` option to detect image mismatches between running containers and `docker-compose.yml`, and redeploy mismatched services.
-- ✅ Git-integrated diff checking (uses `git pull` and compares commits).
+- ✅ Git-integrated diff checking with per-project deployment checkpoints.
 - ✅ Color-coded logs for easy readability.
 
 ## Project Structure
@@ -30,19 +30,19 @@ The monorepo in which you want to run `container-watch` should have the followin
 To run `container-watch` in a project, run the following command from the project's root directory with the correct permissions for `docker` and the git repository:
 
 ```bash
-./container-watch
+bash ./container-watch.sh
 ```
 
 To force a full redeploy of all docker-compose projects that are currently running, run the following command:
 
 ```bash
-./container-watch --force-all
+bash ./container-watch.sh --force-all
 ```
 
 To check for image mismatches between running containers and `docker-compose.yml`, run the following command:
 
 ```bash
-./container-watch --check-images
+bash ./container-watch.sh --check-images
 ```
 
 ## Options
@@ -59,11 +59,51 @@ To check for image mismatches between running containers and `docker-compose.yml
 - Git
 - Bash
 
+## Update Behavior
+
+The first run uses the target checkout's commit before the pull as its baseline.
+It does not deploy changes that were already checked out before that first run.
+Subsequent runs compare each project with its last successful checkpoint. The
+checkpoint and any pending service selection are stored under the Git directory
+for the target checkout. Failed deployments are retried on the next run, even
+if the update left no containers running. Removing this state resets the
+baseline on the next run.
+
+Only services running when the deployment begins are selected; dependencies
+and stopped or newly added services are not started automatically. `--force-all`
+forces an update attempt but does not force recreation of unchanged containers.
+After updating, the script waits five seconds and checks the selected services.
+Containers without health checks must be running; containers with health checks
+must be healthy. A service still starting at that point causes the run to fail.
+
+## Tests
+
+Run the isolated Git and Docker test-double tests with:
+
+```bash
+bash tests/test-update.sh
+```
+
+To also exercise a real, temporary Compose project, run:
+
+```bash
+bash tests/test-compose-integration.sh
+```
+
+The integration test requires a working Docker daemon, the Compose plugin, and
+`busybox:latest` already available locally. It skips if the image is missing,
+intercepts image pulls, and removes its uniquely named test project afterward.
+
 ## Limitations
 
 - By default, only looks one directory deep for compose files. Use `--depth` to customize discovery depth.
-- Only supports `docker-compose.yml` files with a single `docker-compose.yml` file.
-- Image mismatch detections assumes standard `docker-compose.yml` formats.
+- Discovers `docker-compose.yml`, `docker-compose.yaml`, `compose.yml`, and
+    `compose.yaml`. Multi-file Compose stacks and override handling are not yet
+    defined.
+- Image mismatch detection assumes standard Compose configuration formats.
+- Changes to shared files outside a project directory do not trigger that
+    project's update. Handling deleted projects and removed services is not yet
+    defined.
 
 ## Contributing
 
