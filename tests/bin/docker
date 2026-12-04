@@ -68,7 +68,7 @@ fi
 case "${1:-}" in
   config)
     if [[ "${2:-}" == --services ]]; then
-      printf 'app\n'
+      printf '%s\n' "${CW_TEST_CONFIG_SERVICES:-app}"
     else
       printf 'services:\n  app:\n    image: %s\n' "${CW_TEST_EXPECTED_IMAGE:-example:one}"
     fi
@@ -101,7 +101,7 @@ case "${1:-}" in
       fi
       printf '{"State":"running","Health":"healthy"}\n'
     elif [[ " $* " == *" --services "* ]]; then
-      printf 'app\n'
+      printf '%s\n' "${CW_TEST_RUNNING_SERVICES:-app}"
     elif [[ " $* " == *" --all "* ]]; then
       count="${CW_TEST_ALL_CONTAINER_COUNT:-${CW_TEST_REPLICAS:-1}}"
       for (( replica=1; replica<=count; replica++ )); do

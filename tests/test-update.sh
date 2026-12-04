@@ -83,6 +83,27 @@ run_watch "$work/normal" || fail 'unchanged rerun returned an error'
 printf 'PASS: pushed change and unchanged rerun\n'
 
 : > "$CW_TEST_DOCKER_LOG"
+new_fixture removed-service
+run_watch "$work/removed-service" || fail 'initial removed-service fixture run returned an error'
+printf 'services:\n  stopped:\n    image: example:one\n' > "$work/removed-service/author/project/compose.yml"
+git -C "$work/removed-service/author" add .
+git -C "$work/removed-service/author" commit --quiet -m 'remove running service'
+git -C "$work/removed-service/author" push --quiet
+export CW_TEST_CONFIG_SERVICES=stopped
+export CW_TEST_RUNNING_SERVICES=app
+: > "$CW_TEST_DOCKER_LOG"
+if ! run_watch "$work/removed-service"; then
+  cat "$work/removed-service/output.log" >&2
+  fail 'update after service removal returned an error'
+fi
+if grep -Eq $'\tcompose (.* )?(up|down) ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'ordinary service removal triggered Compose up/down'
+fi
+grep -q 'No configured running services remain' "$work/removed-service/output.log" || fail 'ordinary service removal was not reported as a no-op'
+unset CW_TEST_CONFIG_SERVICES CW_TEST_RUNNING_SERVICES
+printf 'PASS: removed service during ordinary update\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 new_fixture discovery-failure
 run_watch "$work/discovery-failure" || fail 'initial discovery-failure fixture run returned an error'
 push_change "$work/discovery-failure"
@@ -131,6 +152,67 @@ run_watch "$work/retry" || fail 'post-retry rerun returned an error'
 [[ "$(up_count)" == 2 ]] || fail 'successful retry was deployed again'
 export CW_TEST_REPLICAS=1
 printf 'PASS: failed deployment retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture removed-service-retry
+printf 'services:\n  app:\n    image: example:two\n  retired:\n    image: example:one\n  stopped:\n    image: example:one\n' > "$work/removed-service-retry/author/project/compose.yml"
+git -C "$work/removed-service-retry/author" add .
+git -C "$work/removed-service-retry/author" commit --quiet -m 'add service for pending update'
+git -C "$work/removed-service-retry/author" push --quiet
+export CW_TEST_RUNNING_SERVICES=$'app\nretired'
+export CW_TEST_CONFIG_SERVICES=$'app\nretired\nstopped'
+export CW_TEST_REPLICAS=2
+touch "$CW_TEST_FAIL_UP_FILE"
+touch "$CW_TEST_STOP_ON_FAILURE_FILE"
+if run_watch "$work/removed-service-retry"; then
+  fail 'failed deployment before service removal returned success'
+fi
+rm "$CW_TEST_FAIL_UP_FILE" "$CW_TEST_STOP_ON_FAILURE_FILE" "$CW_TEST_NO_RUNNING_FILE"
+printf 'services:\n  app:\n    image: example:two\n  stopped:\n    image: example:one\n' > "$work/removed-service-retry/author/project/compose.yml"
+git -C "$work/removed-service-retry/author" add .
+git -C "$work/removed-service-retry/author" commit --quiet -m 'remove pending service'
+git -C "$work/removed-service-retry/author" push --quiet
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_CONFIG_SERVICES=$'app\nstopped'
+run_watch "$work/removed-service-retry" || fail 'retry after service removal returned an error'
+if grep -Eq $'\tcompose (.* )?down ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'removed pending service triggered Compose down'
+fi
+grep -q 'Skipping removed service retired' "$work/removed-service-retry/output.log" || fail 'removed pending service was not reported'
+if grep -Eq $'\tcompose (.* )?up .* retired($| )' "$CW_TEST_DOCKER_LOG"; then
+  fail 'removed service remained selected in the retry'
+fi
+grep -Eq $'\tcompose (.* )?up .*--scale app=2.* app($| )' "$CW_TEST_DOCKER_LOG" || fail 'remaining service did not retain its saved replica count'
+: > "$CW_TEST_DOCKER_LOG"
+run_watch "$work/removed-service-retry" || fail 'post-removal rerun returned an error'
+if grep -Eq $'\tcompose (.* )?(up|down) ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'removed service was retried after its removal was acknowledged'
+fi
+unset CW_TEST_CONFIG_SERVICES CW_TEST_RUNNING_SERVICES
+export CW_TEST_REPLICAS=1
+printf 'PASS: removed service during pending retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture removed-project-retry
+push_change "$work/removed-project-retry"
+touch "$CW_TEST_FAIL_UP_FILE"
+touch "$CW_TEST_STOP_ON_FAILURE_FILE"
+if run_watch "$work/removed-project-retry"; then
+  fail 'failed deployment before project removal returned success'
+fi
+rm "$CW_TEST_FAIL_UP_FILE" "$CW_TEST_STOP_ON_FAILURE_FILE" "$CW_TEST_NO_RUNNING_FILE"
+git -C "$work/removed-project-retry/author" rm --quiet project/compose.yml
+git -C "$work/removed-project-retry/author" commit --quiet -m 'remove compose project'
+git -C "$work/removed-project-retry/author" push --quiet
+: > "$CW_TEST_DOCKER_LOG"
+run_watch "$work/removed-project-retry" || fail 'run after project removal returned an error'
+if grep -Eq $'\tcompose (.* )?(up|down) ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'removed project triggered Compose up/down'
+fi
+grep -q 'leaving its containers, volumes, and pending retry state untouched' "$work/removed-project-retry/output.log" || fail 'removed project non-destructive policy was not reported'
+pending_count="$(find "$work/removed-project-retry/target/.git/container-watch" -name '*.pending' | wc -l)"
+[[ "$pending_count" == 1 ]] || fail 'pending state for the removed project was not retained'
+printf 'PASS: removed project during pending retry\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture health

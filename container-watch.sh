@@ -452,6 +452,33 @@ setup_deployment_state() {
   fi
 }
 
+register_project_path() {
+  local compose_file="$1"
+  local registry="$STATE_DIR/projects/registry"
+
+  if ! grep -Fxq "$compose_file" "$registry" 2>/dev/null; then
+    printf '%s\n' "$compose_file" >> "$registry"
+  fi
+}
+
+report_removed_projects() {
+  local registry="$STATE_DIR/projects/registry"
+  local known_project
+  local -a current_projects=()
+
+  if [[ -n "$1" ]]; then
+    mapfile -t current_projects <<< "$1"
+  fi
+
+  [[ -f "$registry" ]] || return 0
+  while IFS= read -r known_project; do
+    [[ -z "$known_project" ]] && continue
+    if ! array_contains "$known_project" "${current_projects[@]}"; then
+      log_warn "Compose project is no longer discovered; leaving its containers, volumes, and pending retry state untouched: $known_project"
+    fi
+  done < "$registry"
+}
+
 project_running() {
   local compose_file="$1"
   local containers
@@ -552,11 +579,23 @@ redeploy_project() {
   local service
   local service_ids
   local service_count
+  local configured_services
   local pending_entry
   local service_index
   local -a service_id_array=()
+  local -a selected_running_services=()
   local -a replica_scales=()
   local -a service_expectations=()
+  local -a configured_service_list=()
+
+  if ! configured_services="$(docker compose -f "$compose_path" config --services)"; then
+    log_error "Unable to inspect configured services for project $project_name"
+    return 1
+  fi
+  if [[ -n "$configured_services" ]]; then
+    mapfile -t configured_service_list <<< "$configured_services"
+  fi
+
   if [[ -n "$pending_file" && -f "$pending_file" ]]; then
     while IFS= read -r pending_entry; do
       [[ -z "$pending_entry" ]] && continue
@@ -573,19 +612,33 @@ redeploy_project() {
           service_count="${#service_id_array[@]}"
         fi
       fi
+      if ! array_contains "$service" "${configured_service_list[@]}"; then
+        log_warn "Skipping removed service $service in pending retry for $project_name; its containers are left untouched"
+        continue
+      fi
       running_services+=("$service")
       replica_scales+=("--scale" "$service=$service_count")
       service_expectations+=("$service" "$service_count")
     done < "$pending_file"
+    local temporary
+    temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
+    for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
+      printf '%s=%s\n' "${running_services[$service_index]}" "${service_expectations[$((service_index * 2 + 1))]}"
+    done > "$temporary"
+    mv "$temporary" "$pending_file"
   else
     services="$(docker compose -f "$compose_path" ps --services --status running)"
     if [[ -z "$services" ]]; then
-      log_error "No running services for project: $project_name"
-      return 1
+      log_info "No running services for project: $project_name"
+      return 0
     fi
     mapfile -t running_services <<< "$services"
 
     for service in "${running_services[@]}"; do
+      if ! array_contains "$service" "${configured_service_list[@]}"; then
+        continue
+      fi
+      selected_running_services+=("$service")
       service_ids="$(docker compose -f "$compose_path" ps --status running -q "$service")"
       if [[ -z "$service_ids" ]]; then
         log_error "Unable to count running replicas for service: $service"
@@ -597,8 +650,9 @@ redeploy_project() {
       replica_scales+=("--scale" "$service=$service_count")
       service_expectations+=("$service" "$service_count")
     done
+    running_services=("${selected_running_services[@]}")
 
-    if [[ -n "$pending_file" ]]; then
+    if [[ -n "$pending_file" && ${#running_services[@]} -gt 0 ]]; then
       local temporary
       temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
       for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
@@ -609,8 +663,12 @@ redeploy_project() {
   fi
 
   if [[ ${#running_services[@]} -eq 0 ]]; then
-    log_error "No services recorded for project: $project_name"
-    return 1
+    if [[ -n "$pending_file" && -f "$pending_file" ]]; then
+      log_info "No pending services remain configured for $project_name; no containers or volumes were removed"
+      return 0
+    fi
+    log_info "No configured running services remain for $project_name; leaving existing containers untouched"
+    return 0
   fi
 
   load_project_env_options "$compose_dir"
@@ -840,9 +898,12 @@ main_update_flow() {
     mapfile -t compose_files <<< "$project_list"
   fi
 
+  report_removed_projects "$project_list"
+
   local compose_file
   for compose_file in "${compose_files[@]}"; do
     [[ -z "$compose_file" ]] && continue
+    register_project_path "$compose_file"
     local dir
     dir="$(dirname "$compose_file")"
 

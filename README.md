@@ -91,6 +91,31 @@ forces an update attempt but does not force recreation of unchanged containers.
 The selected services' pre-update replica counts are passed to Compose and
 preserved when a failed deployment is retried.
 
+If a selected service is removed while an update is pending, the retry checks
+the current Compose service list, skips the removed service, and continues
+retrying services that still exist with their saved replica counts. Skipping a
+removed service does not stop or delete its existing container; it may remain
+as an orphan until an operator handles it. If all pending services were
+removed, the pending update is acknowledged without running Compose `up` or
+`down`.
+
+Previously discovered Compose projects that disappear are reported but not
+automatically stopped or cleaned up. Their containers, volumes, checkpoint,
+and pending retry state are left untouched. If the project is later restored,
+any saved pending services are checked against its then-current configuration.
+This behavior is intentionally non-destructive; remove orphaned resources
+manually only after reviewing their data and ownership. Projects are recorded
+in the Git directory's container-watch state as they are discovered. A project
+deleted before it has been recorded by this version cannot be identified from
+older state alone.
+
+Per-project `CW_COMPOSE_DOWN_OPTIONS` in `.env` remains an explicit opt-in to
+run `docker compose down` during a deployment. `down` removes project
+containers and networks; options such as `-v`/`--volumes` can also remove
+volumes. Do not configure those options unless that cleanup is intended.
+Without this setting, removed services and projects are never cleaned up by
+container-watch.
+
 After updating, the script polls all Compose containers for each selected
 service, including stopped containers, until the expected replica count is
 present and every replica is running. Containers without health checks are
@@ -163,9 +188,12 @@ The integration test requires a working Docker daemon, the Compose plugin, and
 intercepts image pulls, checks two running replicas, and removes its uniquely
 named test project afterward. The isolated test-double suite also verifies
 mixed replica image names, image-ID drift, interactive answers, quiet mode,
-and image/project exclusions. It also injects discovery, running-state,
-container-inspection, and image-pull failures and verifies that changed projects
-remain eligible for retry. The local verification run passed `test-update.sh`,
+and image/project exclusions. Removal cases verify that removed services are
+not selected for ordinary updates or pending retries, remaining services retain
+their saved replica count, and removed projects retain pending state without
+Compose cleanup. It also injects discovery, running-state, container-inspection,
+and image-pull failures and verifies that changed projects remain eligible for
+retry. The local verification run passed `test-update.sh`,
 `test-git.sh`, and the real Compose integration test, including scaled replicas,
 stopped-service preservation, unhealthy detection, and recovery.
 
@@ -182,8 +210,10 @@ stopped-service preservation, unhealthy detection, and recovery.
     image-ID drift checks pull moving tags by default, or all tags when
     `--check-all-image-ids` is set.
 - Changes to shared files outside a project directory do not trigger that
-    project's update. Handling deleted projects and removed services is not yet
-    defined.
+    project's update. Removed services and projects are intentionally left in
+    place rather than automatically cleaned up; operators must review and remove
+    orphaned containers or volumes themselves. Deleted projects from before the
+    path registry was introduced cannot be identified from older state alone.
 - Git safety checks are conservative and do not provide isolation from other
     processes or automatically synchronize submodule worktrees.
 
