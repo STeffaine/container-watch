@@ -973,8 +973,10 @@ main_update_flow() {
   local updated_any=false
   local current_commit
   local project_list
+  local repo_prefix
   local -a compose_files=()
   current_commit="$(git rev-parse --verify HEAD)"
+  repo_prefix="$(git rev-parse --show-prefix)"
 
   if ! project_list="$(discover_projects)"; then
     return 1
@@ -1032,7 +1034,28 @@ main_update_flow() {
       should_update=true
     else
       local diff_status
-      if git diff --quiet "$baseline" "$current_commit" -- "$dir"; then
+      local declaration="${repo_prefix}${dir#./}/.container-watch-paths"
+      local declared_paths
+      local declared_path
+      local -a diff_paths=("$dir")
+      if [[ "$dir" == . ]]; then
+        declaration="${repo_prefix}.container-watch-paths"
+      fi
+      if git cat-file -e "$current_commit:$declaration" 2>/dev/null; then
+        if ! declared_paths="$(git show "$current_commit:$declaration")"; then
+          log_error "Unable to read shared paths for $project_name"
+          return 1
+        fi
+        while IFS= read -r declared_path || [[ -n "$declared_path" ]]; do
+          [[ -z "$declared_path" || "$declared_path" == \#* ]] && continue
+          if [[ "$declared_path" == /* || "$declared_path" == . || "$declared_path" == .. || "/$declared_path/" == *'//'* || "/$declared_path/" == *'/./'* || "/$declared_path/" == *'/../'* ]]; then
+            log_error "Invalid shared path in $declaration: $declared_path"
+            return 1
+          fi
+          diff_paths+=(":(top,literal)$declared_path")
+        done <<< "$declared_paths"
+      fi
+      if git diff --quiet "$baseline" "$current_commit" -- "${diff_paths[@]}"; then
         should_update=false
       else
         diff_status=$?

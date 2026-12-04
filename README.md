@@ -5,6 +5,7 @@ A utility script for automatically updating and managing multiple Docker Compose
 ## Features
 
 - ✅ Auto-update running projects when files under their directories change.
+- ✅ Opt in to updates when explicitly declared shared Git paths change.
 - ✅ Only selects services that are already running for updates.
 - ✅ `--force-all` option to force an update of all currently running projects.
 - ✅ `--check-images` option to inspect every running replica for image mismatches and redeploy a project when requested.
@@ -94,6 +95,47 @@ and extension, or an override without a primary. Choose one primary and move
 shared configuration into its matching override; container-watch does not
 guess which competing file is intended. Arbitrary extra Compose files and
 cross-directory `-f` layers are not discovered or merged.
+
+## Shared Git Paths
+
+To watch shared files or directories, commit a `.container-watch-paths` file
+next to the project's primary Compose file. List one repository-root-relative
+path per line, for example:
+
+```text
+# Shared configuration and build inputs
+shared/config
+common files/app.env
+```
+
+Paths are literal, case-sensitive Git paths, not glob patterns. A directory
+includes tracked files recursively. Spaces are preserved, including leading and
+trailing spaces. Use LF-separated lines; blank lines and lines beginning with
+`#` are ignored, so paths beginning with `#` or containing newlines cannot be
+declared. Absolute paths, empty path components, trailing slashes, `.` and `..`
+components are rejected. Do not use shell quoting, environment variables, or
+`./`; for example, write `shared/config`, not `../shared/config` or
+`shared/config/`. Paths may name files or directories that do not yet exist.
+
+Paths are relative to the Git worktree root even when `--target` is a
+subdirectory. Only Git-tracked changes between the project's checkpoint and
+the current commit count: additions, modifications, and deletions are included,
+but uncommitted or untracked changes are not. The declaration is read from the
+current commit, not the working tree or index; committing an added, modified,
+or removed declaration itself changes the project directory and triggers its
+normal update. Changes that cancel out between the two commits are not detected.
+Git paths are matched as stored, without resolving symlinks or following
+submodule contents; a submodule's tracked gitlink can itself be declared.
+Projects without a declaration retain their existing behavior. Failed updates
+remain pending and are retried using the same per-project checkpoints and
+service selection as other changes.
+
+These declarations only select projects for the existing update operation;
+they do not add Compose files, infer build contexts, explicitly rebuild images,
+restart applications, or force container recreation. Compose `up` can leave unchanged
+containers running. In particular, changes to build inputs or bind-mounted
+configuration may require a separate build, image publication, or application
+restart chosen by the operator. Existing explicit Compose options still apply.
 
 ## Update Behavior
 
@@ -217,11 +259,13 @@ not selected for ordinary updates or pending retries, remaining services retain
 their saved replica count, and removed projects retain pending state without
 Compose cleanup. It also injects discovery, running-state, container-inspection,
 and image-pull failures and verifies that changed projects remain eligible for
-retry. The local check passed syntax validation, ShellCheck, direct execution,
-`test-update.sh`, and `test-git.sh`. The real Compose integration test also
-passed scaled-replica image checks, stopped-service preservation, unhealthy
-detection, and recovery. It was run using the already-local `busybox:latest`
-image; no image was pulled.
+retry. Shared-path test doubles cover additions, modifications, deletions,
+literal names, subdirectory targets, invalid declarations, and independent
+project retries. The local check passed syntax validation, ShellCheck, direct
+execution, `test-update.sh`, and `test-git.sh`. The real Compose integration
+also passed shared-file detection, scaled-replica image checks, stopped-service
+preservation, unhealthy detection, and recovery using the already-local
+`busybox:latest` image; no image was pulled.
 
 ## Limitations
 
@@ -229,16 +273,16 @@ image; no image was pulled.
 - Supports one primary from `compose.yaml`, `compose.yml`,
   `docker-compose.yaml`, or `docker-compose.yml`, plus only its same-name,
   same-extension `.override` file. Competing or orphaned files cause discovery
-  to fail; arbitrary multi-file stacks and shared files outside the project
-  directory are unsupported.
+    to fail; arbitrary multi-file stacks are unsupported.
 - Readiness only checks container running/health status; it cannot establish
     application-level readiness, and it does not automatically roll back an
     unsuccessful deployment.
 - Image mismatch detection assumes standard Compose configuration formats;
     image-ID drift checks pull moving tags by default, or all tags when
     `--check-all-image-ids` is set.
-- Changes to shared files outside a project directory do not trigger that
-    project's update. Removed services and projects are intentionally left in
+- Changes to shared files outside a project directory trigger updates only when
+    explicitly declared as described above; detection does not guarantee a build
+    or restart. Removed services and projects are intentionally left in
     place rather than automatically cleaned up; operators must review and remove
     orphaned containers or volumes themselves. Deleted projects from before the
     path registry was introduced cannot be identified from older state alone.

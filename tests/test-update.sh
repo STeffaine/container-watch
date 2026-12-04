@@ -344,6 +344,102 @@ done
 printf 'PASS: Compose override is consistent across operations\n'
 
 : > "$CW_TEST_DOCKER_LOG"
+new_fixture shared-paths
+mkdir "$work/shared-paths/author/shared files"
+printf 'initial\n' > "$work/shared-paths/author/shared files/existing.conf"
+printf 'initial\n' > "$work/shared-paths/author/shared[1].txt"
+printf '# repository-root paths\nshared files\nshared[1].txt\nnew shared.txt\n' > "$work/shared-paths/author/project/.container-watch-paths"
+git -C "$work/shared-paths/author" add .
+git -C "$work/shared-paths/author" commit --quiet -m 'declare shared paths'
+git -C "$work/shared-paths/author" push --quiet
+run_watch "$work/shared-paths" || fail 'shared path declaration update failed'
+: > "$CW_TEST_DOCKER_LOG"
+for change in add modify delete literal add-file delete-file; do
+  case "$change" in
+    add) printf 'added\n' > "$work/shared-paths/author/shared files/new file.conf" ;;
+    modify) printf 'modified\n' > "$work/shared-paths/author/shared files/existing.conf" ;;
+    delete) git -C "$work/shared-paths/author" rm --quiet 'shared files/existing.conf' ;;
+    literal) printf 'modified\n' > "$work/shared-paths/author/shared[1].txt" ;;
+    add-file) printf 'added\n' > "$work/shared-paths/author/new shared.txt" ;;
+    delete-file) git -C "$work/shared-paths/author" rm --quiet 'new shared.txt' ;;
+  esac
+  git -C "$work/shared-paths/author" add .
+  git -C "$work/shared-paths/author" commit --quiet -m "$change shared path"
+  git -C "$work/shared-paths/author" push --quiet
+  : > "$CW_TEST_DOCKER_LOG"
+  run_watch "$work/shared-paths" || fail "$change shared path update failed"
+  [[ "$(up_count)" == 1 ]] || fail "$change shared path did not update exactly one project"
+  grep -Eq $'/project\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || fail "$change shared path did not update its declaring project"
+  : > "$CW_TEST_DOCKER_LOG"
+  run_watch "$work/shared-paths" || fail "unchanged rerun after $change failed"
+  [[ "$(up_count)" == 0 ]] || fail "unchanged rerun after $change redeployed"
+done
+printf 'unrelated\n' > "$work/shared-paths/author/shared1.txt"
+git -C "$work/shared-paths/author" add .
+git -C "$work/shared-paths/author" commit --quiet -m 'unrelated literal mismatch'
+git -C "$work/shared-paths/author" push --quiet
+run_watch "$work/shared-paths" || fail 'unrelated path update failed'
+[[ "$(up_count)" == 0 ]] || fail 'literal declaration matched an unrelated path'
+printf 'PASS: shared additions, modifications, deletions, spaces, and literal matching\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture shared-retry
+printf 'shared.conf\n' > "$work/shared-retry/author/project/.container-watch-paths"
+printf 'shared.conf\n' > "$work/shared-retry/author/other/.container-watch-paths"
+printf 'initial\n' > "$work/shared-retry/author/shared.conf"
+git -C "$work/shared-retry/author" add .
+git -C "$work/shared-retry/author" commit --quiet -m 'declare shared file'
+git -C "$work/shared-retry/author" push --quiet
+run_watch "$work/shared-retry" || fail 'initial shared declarations failed'
+printf 'changed\n' > "$work/shared-retry/author/shared.conf"
+git -C "$work/shared-retry/author" add .
+git -C "$work/shared-retry/author" commit --quiet -m 'change shared file'
+git -C "$work/shared-retry/author" push --quiet
+: > "$CW_TEST_DOCKER_LOG"
+printf 'other\n' > "$CW_TEST_FAIL_UP_FILE"
+if run_watch "$work/shared-retry"; then fail 'shared deployment failure returned success'; fi
+rm "$CW_TEST_FAIL_UP_FILE"
+run_watch "$work/shared-retry" || fail 'shared deployment retry failed'
+[[ "$(grep -Ec $'/project\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)" == 1 ]] || fail 'successful shared project was redeployed on retry'
+[[ "$(grep -Ec $'/other\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)" == 2 ]] || fail 'failed shared project was not retried independently'
+printf 'PASS: shared path deployment retries independently\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture shared-subdirectory
+printf 'shared file\n' > "$work/shared-subdirectory/author/project/.container-watch-paths"
+printf 'initial\n' > "$work/shared-subdirectory/author/shared file"
+git -C "$work/shared-subdirectory/author" add .
+git -C "$work/shared-subdirectory/author" commit --quiet -m 'declare root file'
+git -C "$work/shared-subdirectory/author" push --quiet
+run_watch "$work/shared-subdirectory" "$work/shared-subdirectory/target/project" || fail 'subdirectory declaration update failed'
+printf 'ignored-local-path\n' > "$work/shared-subdirectory/target/project/.container-watch-paths"
+printf 'changed\n' > "$work/shared-subdirectory/author/shared file"
+git -C "$work/shared-subdirectory/author" add .
+git -C "$work/shared-subdirectory/author" commit --quiet -m 'change root file'
+git -C "$work/shared-subdirectory/author" push --quiet
+: > "$CW_TEST_DOCKER_LOG"
+run_watch "$work/shared-subdirectory" "$work/shared-subdirectory/target/project" || fail 'subdirectory shared update failed'
+[[ "$(up_count)" == 1 ]] || fail 'subdirectory target did not use committed root-relative declaration'
+printf 'PASS: subdirectory target and committed shared declarations\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture shared-invalid
+printf '../outside\n' > "$work/shared-invalid/author/project/.container-watch-paths"
+git -C "$work/shared-invalid/author" add .
+git -C "$work/shared-invalid/author" commit --quiet -m 'invalid shared path'
+git -C "$work/shared-invalid/author" push --quiet
+if run_watch "$work/shared-invalid"; then fail 'invalid shared path returned success'; fi
+grep -q 'Invalid shared path' "$work/shared-invalid/output.log" || fail 'invalid shared path was not reported'
+[[ "$(up_count)" == 0 ]] || fail 'invalid shared path triggered deployment'
+printf 'shared.conf\n' > "$work/shared-invalid/author/project/.container-watch-paths"
+git -C "$work/shared-invalid/author" add .
+git -C "$work/shared-invalid/author" commit --quiet -m 'fix shared path'
+git -C "$work/shared-invalid/author" push --quiet
+run_watch "$work/shared-invalid" || fail 'fixed shared declaration did not retry'
+[[ "$(up_count)" == 1 ]] || fail 'invalid shared declaration advanced the checkpoint'
+printf 'PASS: invalid shared declarations fail and retain checkpoint\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 new_fixture subdirectory
 run_watch "$work/subdirectory" "$work/subdirectory/target/project" || fail 'initial subdirectory run returned an error'
 [[ "$(up_count)" == 0 ]] || fail 'initial unchanged checkout deployed a project'

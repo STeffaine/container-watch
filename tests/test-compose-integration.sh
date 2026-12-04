@@ -68,6 +68,8 @@ git -C "$work/author" config user.name 'Container Watch Test'
 git -C "$work/author" config user.email test@example.invalid
 mkdir "$work/author/project"
 write_compose initial healthy
+printf 'shared settings\n' > "$work/author/project/.container-watch-paths"
+printf 'initial\n' > "$work/author/shared settings"
 git -C "$work/author" add .
 printf 'services:\n  app:\n    labels:\n      test.override: applied\n' > "$work/author/project/compose.override.yml"
 git -C "$work/author" add .
@@ -81,6 +83,19 @@ for container_id in "${container_ids[@]}"; do
   [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.override"}}' "$container_id")" == applied ]] || fail 'real Compose did not merge the selected override file'
 done
 printf 'PASS: real Compose scaled replica image check\n'
+
+printf 'changed\n' > "$work/author/shared settings"
+commit_change 'update shared settings'
+run_watch || fail 'shared file update failed'
+grep -q 'Updating project: project' "$work/output.log" || fail 'shared file did not trigger a project update'
+mapfile -t shared_container_ids < <(real_compose ps -q app)
+[[ ${#shared_container_ids[@]} -eq 2 ]] || fail 'shared update did not preserve two replicas'
+[[ "$(real_compose ps --status running --services)" == app ]] || fail 'shared update started a stopped service'
+run_watch || fail 'unchanged shared update rerun failed'
+if grep -q 'Updating project: project' "$work/output.log"; then
+  fail 'unchanged shared update was repeated'
+fi
+printf 'PASS: real Compose shared file update\n'
 
 write_compose updated healthy
 commit_change update
