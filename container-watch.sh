@@ -334,47 +334,109 @@ discover_projects() {
   \)
 }
 
-get_changed_projects() {
-  local changed_files
-  changed_files="$(git diff --name-only HEAD@{1} HEAD || true)"
+write_checkpoint() {
+  local destination="$1"
+  local commit="$2"
+  local temporary
 
-  local changed_projects=()
+  temporary="$(mktemp "$STATE_DIR/.checkpoint.XXXXXX")"
+  printf '%s\n' "$commit" > "$temporary"
+  mv "$temporary" "$destination"
+}
 
-  while read -r file; do
-    [[ -z "$file" ]] && continue
+setup_deployment_state() {
+  local git_dir
+  local target_key
 
-    local dir
-    dir="$(dirname "$file")"
+  git_dir="$(git rev-parse --absolute-git-dir)"
+  target_key="$(printf '%s' "$TARGET_DIR" | git hash-object --stdin)"
+  STATE_DIR="$git_dir/container-watch/$target_key"
+  mkdir -p "$STATE_DIR/projects"
 
-    changed_projects+=("$dir")
-  done <<< "$changed_files"
-
-  printf '%s\n' "${changed_projects[@]}" | sort -u
+  if [[ ! -f "$STATE_DIR/baseline" ]]; then
+    write_checkpoint "$STATE_DIR/baseline" "$(git rev-parse --verify HEAD)"
+  fi
 }
 
 project_running() {
   local compose_file="$1"
+  local containers
 
-  docker compose -f "$compose_file" ps -q --status running 2>/dev/null | grep -q .
+  if ! containers="$(docker compose -f "$compose_file" ps -q --status running)"; then
+    log_error "Unable to determine running containers for $compose_file"
+    return 2
+  fi
+
+  [[ -n "$containers" ]]
 }
 
 verify_health() {
   local compose_file="$1"
+  shift
 
-  if docker compose -f "$compose_file" ps --format json 2>/dev/null | grep -q '"Health".*"unhealthy"'; then
-    log_error "Unhealthy containers detected"
-    return 1
-  fi
+  local service
+  local container_ids
+  local container_id
+  local state
 
-  return 0
+  for service in "$@"; do
+    if ! container_ids="$(docker compose -f "$compose_file" ps --status running -q "$service")"; then
+      log_error "Unable to inspect service: $service"
+      return 1
+    fi
+
+    if [[ -z "$container_ids" ]]; then
+      log_error "No running containers for service: $service"
+      return 1
+    fi
+
+    while IFS= read -r container_id; do
+      if ! state="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id")"; then
+        log_error "Unable to inspect container: $container_id"
+        return 1
+      fi
+
+      if [[ "$state" != 'running healthy' && "$state" != 'running none' ]]; then
+        log_error "Container $container_id is not ready: $state"
+        return 1
+      fi
+    done <<< "$container_ids"
+  done
 }
 
 redeploy_project() {
   local compose_file="$1"
   local project_name="$2"
+  local pending_file="${3:-}"
 
   local compose_dir
   compose_dir="$(dirname "$compose_file")"
+
+  local compose_path="$TARGET_DIR/${compose_file#./}"
+  local services
+  local running_services=()
+  if [[ -n "$pending_file" && -f "$pending_file" ]]; then
+    mapfile -t running_services < "$pending_file"
+  else
+    services="$(docker compose -f "$compose_path" ps --services --status running)"
+    if [[ -z "$services" ]]; then
+      log_error "No running services for project: $project_name"
+      return 1
+    fi
+    mapfile -t running_services <<< "$services"
+
+    if [[ -n "$pending_file" ]]; then
+      local temporary
+      temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
+      printf '%s\n' "${running_services[@]}" > "$temporary"
+      mv "$temporary" "$pending_file"
+    fi
+  fi
+
+  if [[ ${#running_services[@]} -eq 0 ]]; then
+    log_error "No services recorded for project: $project_name"
+    return 1
+  fi
 
   load_project_env_options "$compose_dir"
 
@@ -383,21 +445,21 @@ redeploy_project() {
   (
     cd "$compose_dir"
 
-    if ! docker compose pull; then
+    if ! docker compose -f "$compose_path" pull "${running_services[@]}"; then
       log_error "Image pull failed"
       exit 1
     fi
 
     if [[ ${#COMPOSE_DOWN_OPTIONS[@]} -gt 0 ]]; then
-      docker compose down "${COMPOSE_DOWN_OPTIONS[@]}"
+      docker compose -f "$compose_path" down "${COMPOSE_DOWN_OPTIONS[@]}"
     fi
 
-    docker compose up -d \
-      "${COMPOSE_UP_OPTIONS[@]}"
+    docker compose -f "$compose_path" up -d --no-deps \
+      "${COMPOSE_UP_OPTIONS[@]}" "${running_services[@]}"
 
     sleep 5
 
-    if ! verify_health "$compose_file"; then
+    if ! verify_health "$compose_path" "${running_services[@]}"; then
       log_error "Health verification failed"
       exit 1
     fi
@@ -535,18 +597,9 @@ check_images() {
 }
 
 main_update_flow() {
-  local changed_projects=()
-
-  if [[ "$FORCE_ALL" == false ]]; then
-    mapfile -t changed_projects < <(get_changed_projects)
-
-    if [[ ${#changed_projects[@]} -eq 0 ]]; then
-      log_info "No changed compose projects detected"
-      return
-    fi
-  fi
-
   local updated_any=false
+  local current_commit
+  current_commit="$(git rev-parse --verify HEAD)"
 
   while read -r compose_file; do
     local dir
@@ -559,29 +612,58 @@ main_update_flow() {
       continue
     fi
 
-    if ! project_running "$compose_file"; then
-      continue
+    local should_update=false
+    local project_key
+    local checkpoint
+    local pending_file
+    local baseline
+
+    project_key="$(printf '%s' "$compose_file" | git hash-object --stdin)"
+    checkpoint="$STATE_DIR/projects/$project_key"
+    pending_file="$STATE_DIR/projects/$project_key.pending"
+
+    if [[ ! -f "$pending_file" ]]; then
+      local running_status
+      if project_running "$compose_file"; then
+        :
+      else
+        running_status=$?
+        if [[ "$running_status" -eq 1 ]]; then
+          continue
+        fi
+        return "$running_status"
+      fi
     fi
 
-    local should_update=false
+    if [[ -f "$checkpoint" ]]; then
+      baseline="$(<"$checkpoint")"
+    else
+      baseline="$(<"$STATE_DIR/baseline")"
+    fi
 
-    if [[ "$FORCE_ALL" == true ]]; then
+    if [[ "$FORCE_ALL" == true || -f "$pending_file" ]]; then
       should_update=true
     else
-      local changed
-
-      for changed in "${changed_projects[@]}"; do
-        if [[ "$changed" == "$dir" ]]; then
-          should_update=true
-          break
+      local diff_status
+      if git diff --quiet "$baseline" "$current_commit" -- "$dir"; then
+        should_update=false
+      else
+        diff_status=$?
+        if [[ "$diff_status" -ne 1 ]]; then
+          log_error "Unable to compare changes for $project_name"
+          return "$diff_status"
         fi
-      done
+        should_update=true
+      fi
     fi
 
     if [[ "$should_update" == true ]]; then
-      redeploy_project "$compose_file" "$project_name"
+      redeploy_project "$compose_file" "$project_name" "$pending_file"
       updated_any=true
     fi
+
+    write_checkpoint "$checkpoint" "$current_commit"
+    rm -f "$pending_file"
   done < <(discover_projects)
 
   if [[ "$updated_any" == false ]]; then
@@ -606,6 +688,7 @@ REPO_ROOT="$TARGET_DIR"
 check_dependencies
 acquire_lock
 log_info "container-watch.sh v$SCRIPT_VERSION"
+setup_deployment_state
 sync_git
 
 main_update_flow
