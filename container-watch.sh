@@ -27,6 +27,7 @@ CHECK_ALL_IMAGE_IDS=false
 
 IGNORE_IMAGES=()
 IGNORE_PROJECTS=()
+PENDING_CHECKPOINTS=()
 
 show_help() {
   cat <<EOF
@@ -411,14 +412,20 @@ load_project_env_options() {
 
 discover_projects() {
   local max_file_depth
+  local projects
   max_file_depth=$((COMPOSE_SEARCH_DEPTH + 1))
 
-  find . -maxdepth "$max_file_depth" -type f \( \
+  if ! projects="$(find . -maxdepth "$max_file_depth" -type f \( \
     -name "docker-compose.yml" -o \
     -name "docker-compose.yaml" -o \
     -name "compose.yml" -o \
     -name "compose.yaml" \
-  \)
+  \))"; then
+    log_error "Project discovery failed under $TARGET_DIR" >&2
+    return 1
+  fi
+
+  printf '%s\n' "$projects"
 }
 
 write_checkpoint() {
@@ -661,10 +668,17 @@ check_images() {
   fi
 
   local -a compose_files=()
-  mapfile -t compose_files < <(discover_projects)
+  local project_list
+  if ! project_list="$(discover_projects)"; then
+    return 1
+  fi
+  if [[ -n "$project_list" ]]; then
+    mapfile -t compose_files <<< "$project_list"
+  fi
 
   local compose_file
   for compose_file in "${compose_files[@]}"; do
+    [[ -z "$compose_file" ]] && continue
     local dir
     dir="$(dirname "$compose_file")"
 
@@ -678,15 +692,24 @@ check_images() {
       continue
     fi
 
-    if ! project_running "$compose_file"; then
-      log_info "Skipping project $project_name (no running containers)"
-      continue
+    if project_running "$compose_file"; then
+      :
+    else
+      local running_status=$?
+      if [[ "$running_status" -eq 1 ]]; then
+        log_info "Skipping project $project_name (no running containers)"
+        continue
+      fi
+      return "$running_status"
     fi
 
     log_info "Project $project_name is running; checking services"
 
     local services
-    services="$(docker compose -f "$compose_file" config --services)"
+    if ! services="$(docker compose -f "$compose_file" config --services)"; then
+      log_error "Unable to inspect services for project $project_name"
+      return 1
+    fi
 
     local -a service_list=()
     mapfile -t service_list <<< "$services"
@@ -698,7 +721,10 @@ check_images() {
       log_info "Checking service: $project_name/$svc"
 
       local container_ids
-      container_ids="$(docker compose -f "$compose_file" ps --status running -q "$svc")"
+      if ! container_ids="$(docker compose -f "$compose_file" ps --status running -q "$svc")"; then
+        log_error "Unable to inspect running containers for $project_name/$svc"
+        return 1
+      fi
 
       if [[ -z "$container_ids" ]]; then
         log_info "Skipping service $project_name/$svc (not running)"
@@ -709,7 +735,10 @@ check_images() {
       mapfile -t service_container_ids <<< "$container_ids"
 
       local expected
-      expected="$(get_expected_service_image "$compose_file" "$svc")"
+      if ! expected="$(get_expected_service_image "$compose_file" "$svc")"; then
+        log_error "Unable to inspect configured image for $project_name/$svc"
+        return 1
+      fi
 
       if [[ -z "$expected" ]]; then
         log_warn "No expected image found for $project_name/$svc"
@@ -725,7 +754,10 @@ check_images() {
       local container_id
       local actual
       for container_id in "${service_container_ids[@]}"; do
-        actual="$(docker inspect --format '{{.Config.Image}}' "$container_id")"
+        if ! actual="$(docker inspect --format '{{.Config.Image}}' "$container_id")"; then
+          log_error "Unable to inspect image for container $container_id ($project_name/$svc)"
+          return 1
+        fi
         log_info "Image compare for $project_name/$svc replica $container_id"
         log_info "Expected image: $expected"
         log_info "Running image:  $actual"
@@ -750,34 +782,40 @@ check_images() {
       if [[ "$CHECK_ALL_IMAGE_IDS" == true ]] || is_latest_image "$expected"; then
         log_info "Checking pulled image ID drift for $project_name/$svc ($expected)"
 
-        if docker pull "$expected" >/dev/null 2>&1; then
-          local latest_image_id
-          latest_image_id="$(docker inspect --format '{{.Id}}' "$expected" 2>/dev/null || true)"
-          local -a drifted_ids=()
-          local current_image_id
-          for container_id in "${service_container_ids[@]}"; do
-            current_image_id="$(docker inspect --format '{{.Image}}' "$container_id" 2>/dev/null || true)"
-            log_info "Current image ID for $container_id: $current_image_id"
-            if [[ -n "$current_image_id" && -n "$latest_image_id" && "$current_image_id" != "$latest_image_id" ]]; then
-              drifted_ids+=("$container_id:$current_image_id")
-            fi
-          done
-          log_info "Pulled image ID:  $latest_image_id"
-
-          if [[ ${#drifted_ids[@]} -gt 0 ]]; then
-            echo -e "${YELLOW}[LATEST]${NC} $svc is not using the latest image digest"
-            for actual in "${drifted_ids[@]}"; do
-              echo "replica:    ${actual%%:*}"
-              echo "current id: ${actual#*:}"
-            done
-            echo "latest id:  $latest_image_id"
-
-            redeploy_for_image_issue "$compose_file" "$project_name"
-
-            break
+        if ! docker pull "$expected" >/dev/null 2>&1; then
+          log_error "Image pull failed for $expected; image check failed"
+          return 1
+        fi
+        local latest_image_id
+        if ! latest_image_id="$(docker inspect --format '{{.Id}}' "$expected")"; then
+          log_error "Unable to inspect pulled image $expected"
+          return 1
+        fi
+        local -a drifted_ids=()
+        local current_image_id
+        for container_id in "${service_container_ids[@]}"; do
+          if ! current_image_id="$(docker inspect --format '{{.Image}}' "$container_id")"; then
+            log_error "Unable to inspect image ID for container $container_id ($project_name/$svc)"
+            return 1
           fi
-        else
-          log_warn "Unable to check latest image for $expected"
+          log_info "Current image ID for $container_id: $current_image_id"
+          if [[ -n "$current_image_id" && "$current_image_id" != "$latest_image_id" ]]; then
+            drifted_ids+=("$container_id:$current_image_id")
+          fi
+        done
+        log_info "Pulled image ID:  $latest_image_id"
+
+        if [[ ${#drifted_ids[@]} -gt 0 ]]; then
+          echo -e "${YELLOW}[LATEST]${NC} $svc is not using the latest image digest"
+          for actual in "${drifted_ids[@]}"; do
+            echo "replica:    ${actual%%:*}"
+            echo "current id: ${actual#*:}"
+          done
+          echo "latest id:  $latest_image_id"
+
+          redeploy_for_image_issue "$compose_file" "$project_name"
+
+          break
         fi
       else
         log_info "Skipping image ID drift check for $project_name/$svc (pinned tag and --check-all-image-ids not set)"
@@ -791,9 +829,20 @@ check_images() {
 main_update_flow() {
   local updated_any=false
   local current_commit
+  local project_list
+  local -a compose_files=()
   current_commit="$(git rev-parse --verify HEAD)"
 
-  while read -r compose_file; do
+  if ! project_list="$(discover_projects)"; then
+    return 1
+  fi
+  if [[ -n "$project_list" ]]; then
+    mapfile -t compose_files <<< "$project_list"
+  fi
+
+  local compose_file
+  for compose_file in "${compose_files[@]}"; do
+    [[ -z "$compose_file" ]] && continue
     local dir
     dir="$(dirname "$compose_file")"
 
@@ -854,13 +903,20 @@ main_update_flow() {
       updated_any=true
     fi
 
-    write_checkpoint "$checkpoint" "$current_commit"
+    PENDING_CHECKPOINTS+=("$checkpoint" "$current_commit")
     rm -f "$pending_file"
-  done < <(discover_projects)
+  done
 
   if [[ "$updated_any" == false ]]; then
     log_info "No services updated"
   fi
+}
+
+commit_checkpoints() {
+  local index
+  for (( index=0; index<${#PENDING_CHECKPOINTS[@]}; index+=2 )); do
+    write_checkpoint "${PENDING_CHECKPOINTS[$index]}" "${PENDING_CHECKPOINTS[$((index + 1))]}"
+  done
 }
 
 prune_images() {
@@ -893,5 +949,6 @@ if [[ "$PRUNE_IMAGES" == true ]]; then
   prune_images
 fi
 
+commit_checkpoints
 log_success "Completed successfully"
 exit 0

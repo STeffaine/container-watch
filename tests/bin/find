@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+
+if [[ -e "${CW_TEST_FAIL_FIND_FILE:-/nonexistent}" ]]; then
+  printf 'injected find failure\n' >&2
+  exit 1
+fi
+
+exec "${CW_TEST_REAL_FIND:-/usr/bin/find}" "$@"

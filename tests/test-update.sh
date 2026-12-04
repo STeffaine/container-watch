@@ -5,12 +5,18 @@ test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$test_dir/../container-watch.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+export CW_TEST_REAL_FIND="$(command -v find)"
 export PATH="$test_dir/bin:$PATH"
 export CW_TEST_DOCKER_LOG="$work/docker.log"
 export CW_TEST_FAIL_UP_FILE="$work/fail-up"
 export CW_TEST_FAIL_HEALTH_FILE="$work/fail-health"
 export CW_TEST_NO_RUNNING_FILE="$work/no-running"
 export CW_TEST_STOP_ON_FAILURE_FILE="$work/stop-on-failure"
+export CW_TEST_FAIL_FIND_FILE="$work/fail-find"
+export CW_TEST_FAIL_PS_FILE="$work/fail-ps"
+export CW_TEST_FAIL_PS_COUNT_FILE="$work/fail-ps-count"
+export CW_TEST_FAIL_IMAGE_INSPECT_FILE="$work/fail-image-inspect"
+export CW_TEST_FAIL_PULL_FILE="$work/fail-pull"
 export CW_TEST_REPLICAS=1
 export CW_TEST_STARTING_ONCE_FILE="$work/starting-once"
 export GIT_CONFIG_NOSYSTEM=1
@@ -75,6 +81,37 @@ fi
 run_watch "$work/normal" || fail 'unchanged rerun returned an error'
 [[ "$(up_count)" == 1 ]] || fail 'unchanged rerun redeployed the project'
 printf 'PASS: pushed change and unchanged rerun\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture discovery-failure
+run_watch "$work/discovery-failure" || fail 'initial discovery-failure fixture run returned an error'
+push_change "$work/discovery-failure"
+touch "$CW_TEST_FAIL_FIND_FILE"
+if run_watch "$work/discovery-failure"; then
+  fail 'project discovery failure returned success'
+fi
+rm "$CW_TEST_FAIL_FIND_FILE"
+run_watch "$work/discovery-failure" || fail 'discovery retry returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'failed discovery advanced the deployment checkpoint'
+printf 'PASS: project discovery failure and checkpoint retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture running-inspection-failure
+run_watch "$work/running-inspection-failure" || fail 'initial running-inspection fixture run returned an error'
+push_change "$work/running-inspection-failure"
+export CW_TEST_EXPECTED_IMAGE=example:two
+export CW_TEST_FAIL_PS_ON_CALL=2
+: > "$CW_TEST_FAIL_PS_COUNT_FILE"
+touch "$CW_TEST_FAIL_PS_FILE"
+if run_image_check "$work/running-inspection-failure" '' --quiet; then
+  fail 'image-check running-state inspection failure returned success'
+fi
+grep -q 'Unable to determine running containers' "$work/running-inspection-failure/image-check.log" || fail 'image-check running-state inspection failure was not reported'
+rm "$CW_TEST_FAIL_PS_FILE"
+unset CW_TEST_FAIL_PS_ON_CALL CW_TEST_EXPECTED_IMAGE
+run_watch "$work/running-inspection-failure" || fail 'running-state inspection retry returned an error'
+[[ "$(up_count)" == 2 ]] || fail 'failed image-check inspection advanced the deployment checkpoint'
+printf 'PASS: image-check running-state failure and checkpoint retry\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture retry
@@ -218,6 +255,39 @@ image_pull_count="$(grep -c $'\tpull example:latest' "$CW_TEST_DOCKER_LOG" || tr
 grep -q 'inspect --format {{.Image}} container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first replica image ID was not inspected'
 grep -q 'inspect --format {{.Image}} container-id-2' "$CW_TEST_DOCKER_LOG" || fail 'second replica image ID drift was not inspected'
 printf 'PASS: scaled image-ID drift and quiet redeployment\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_EXPECTED_IMAGE=example:two
+new_fixture image-inspection-failure
+run_watch "$work/image-inspection-failure" || fail 'initial image-inspection fixture run returned an error'
+push_change "$work/image-inspection-failure"
+touch "$CW_TEST_FAIL_IMAGE_INSPECT_FILE"
+if run_image_check "$work/image-inspection-failure" '' --quiet; then
+  fail 'container image inspection failure returned success'
+fi
+grep -q 'Unable to inspect image for container' "$work/image-inspection-failure/image-check.log" || fail 'container image inspection failure was not reported'
+rm "$CW_TEST_FAIL_IMAGE_INSPECT_FILE"
+run_watch "$work/image-inspection-failure" || fail 'image-inspection retry returned an error'
+[[ "$(up_count)" == 2 ]] || fail 'failed image inspection advanced the deployment checkpoint'
+printf 'PASS: image inspection failure and checkpoint retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_EXPECTED_IMAGE=example:latest
+new_fixture image-pull-failure
+run_watch "$work/image-pull-failure" || fail 'initial image-pull fixture run returned an error'
+printf 'services:\n  app:\n    image: example:latest\n  stopped:\n    image: example:one\n' > "$work/image-pull-failure/author/project/compose.yml"
+git -C "$work/image-pull-failure/author" add .
+git -C "$work/image-pull-failure/author" commit --quiet -m latest
+git -C "$work/image-pull-failure/author" push --quiet
+touch "$CW_TEST_FAIL_PULL_FILE"
+if run_image_check "$work/image-pull-failure" '' --quiet; then
+  fail 'image pull failure returned success'
+fi
+grep -q 'Image pull failed for example:latest' "$work/image-pull-failure/image-check.log" || fail 'image pull failure was not reported'
+rm "$CW_TEST_FAIL_PULL_FILE"
+run_watch "$work/image-pull-failure" || fail 'image-pull retry returned an error'
+[[ "$(up_count)" == 2 ]] || fail 'failed image pull advanced the deployment checkpoint'
+printf 'PASS: image pull failure and checkpoint retry\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 export CW_TEST_EXPECTED_IMAGE=example:one

@@ -10,6 +10,7 @@ export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
 export CW_TEST_DOCKER_LOG="$work/docker.log"
 export CW_REAL_GIT="$(command -v git)"
+export CW_TEST_REAL_FIND="$(command -v find)"
 mkdir -p "$HOME" "$work/bin"
 cat > "$work/bin/git" <<'EOF'
 #!/usr/bin/env bash

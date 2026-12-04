@@ -10,6 +10,9 @@ fi
 if [[ "$1" == inspect ]]; then
   container_id="${@: -1}"
   format="${3:-}"
+  if [[ "$format" == '{{.Config.Image}}' && -e "${CW_TEST_FAIL_IMAGE_INSPECT_FILE:-/nonexistent}" ]]; then
+    exit 1
+  fi
   if [[ "$format" == '{{.Config.Image}}' ]]; then
     if [[ "$container_id" == "${CW_TEST_IMAGE_MISMATCH_ID:-}" ]]; then
       printf '%s\n' "${CW_TEST_IMAGE_ACTUAL:-example:old}"
@@ -47,6 +50,9 @@ if [[ "$1" == inspect ]]; then
 fi
 
 if [[ "$1" == pull ]]; then
+  if [[ -e "${CW_TEST_FAIL_PULL_FILE:-/nonexistent}" ]]; then
+    exit 1
+  fi
   exit 0
 fi
 
@@ -68,6 +74,24 @@ case "${1:-}" in
     fi
     ;;
   ps)
+    if [[ -e "${CW_TEST_FAIL_PS_FILE:-/nonexistent}" ]]; then
+      if [[ -z "${CW_TEST_FAIL_PS_ON_CALL:-}" ]]; then
+        printf 'injected docker compose ps failure\n' >&2
+        exit 1
+      fi
+      if [[ " $* " == *" ps -q --status running "* ]]; then
+        ps_call_count=0
+        if [[ -f "${CW_TEST_FAIL_PS_COUNT_FILE:-/nonexistent}" ]]; then
+          ps_call_count="$(<"$CW_TEST_FAIL_PS_COUNT_FILE")"
+        fi
+        ps_call_count=$((ps_call_count + 1))
+        printf '%s\n' "$ps_call_count" > "$CW_TEST_FAIL_PS_COUNT_FILE"
+        if [[ "$ps_call_count" -eq "$CW_TEST_FAIL_PS_ON_CALL" ]]; then
+          printf 'injected docker compose ps failure\n' >&2
+          exit 1
+        fi
+      fi
+    fi
     if [[ -e "$CW_TEST_NO_RUNNING_FILE" ]]; then
       exit 0
     fi
