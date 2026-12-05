@@ -24,6 +24,9 @@ if [[ "${CW_TEST_FAIL_GIT_COMMAND:-}" == "${1:-}" ]]; then
   printf 'Injected git %s failure\n' "$1" >&2
   exit 42
 fi
+if [[ "${1:-}" == pull && -n "${CW_TEST_ADVANCE_REMOTE:-}" ]]; then
+  "$CW_REAL_GIT" -C "$CW_TEST_ADVANCE_REMOTE" push --quiet || exit 1
+fi
 exec "$CW_REAL_GIT" "$@"
 EOF
 chmod +x "$work/bin/git"
@@ -141,13 +144,93 @@ printf 'PASS: divergence authorization and reset\n'
 new_fixture checkout-lock
 local_change
 remote_change
+(cd "$fixture/target" && bash "$script" --quiet --force-reset) > "$work/output.log" 2>&1 || fail 'reset with an empty checkout lock failed'
+[[ -f "$fixture/target/container-watch.lock" ]] || fail 'reset removed the active lock path'
+[[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'checkout lock reset did not select upstream commit'
+printf 'PASS: empty checkout lock permits a conservative reset\n'
+
+new_fixture lock-content
+local_change
+remote_change
+printf 'existing data\n' > "$fixture/target/container-watch.lock"
 before="$(head_commit)"
-if (cd "$fixture/target" && bash "$script" --quiet --force-reset) > "$work/output.log" 2>&1; then
-  fail 'reset with a lock in the checkout succeeded'
+if run_watch --quiet --force-reset; then fail 'reset with a nonempty lock file succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'nonempty lock file reset changed HEAD'
+[[ "$(<"$fixture/target/container-watch.lock")" == 'existing data' ]] || fail 'lock file data changed'
+grep -q 'Worktree contains' "$work/output.log" || fail 'nonempty lock was not reported'
+
+new_fixture upstream-lock
+local_change
+printf 'upstream data\n' > "$fixture/author/container-watch.lock"
+git -C "$fixture/author" add container-watch.lock
+git -C "$fixture/author" commit --quiet -m 'add lock path'
+git -C "$fixture/author" push --quiet
+before="$(head_commit)"
+if run_watch --quiet --force-reset; then fail 'reset over an upstream lock path succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'upstream lock reset changed HEAD'
+[[ -f "$fixture/target/container-watch.lock" && ! -s "$fixture/target/container-watch.lock" ]] || fail 'upstream lock reset replaced the active lock'
+grep -q 'Lock path is tracked' "$work/output.log" || fail 'upstream lock conflict was not reported'
+printf 'PASS: lock data and upstream conflicts prevent reset\n'
+
+new_fixture upstream-lock-pull
+printf 'container-watch.lock\n' >> "$fixture/target/.git/info/exclude"
+printf 'upstream data\n' > "$fixture/author/container-watch.lock"
+git -C "$fixture/author" add container-watch.lock
+git -C "$fixture/author" commit --quiet -m 'add lock path'
+git -C "$fixture/author" push --quiet
+before="$(head_commit)"
+if run_watch --quiet; then fail 'pull over an ignored lock path succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'pull over lock path changed HEAD'
+[[ -f "$fixture/target/container-watch.lock" && ! -s "$fixture/target/container-watch.lock" ]] || fail 'pull replaced the active lock'
+grep -q 'Lock path is tracked' "$work/output.log" || fail 'pull lock conflict was not reported'
+printf 'PASS: upstream conflicts prevent pull over an ignored lock\n'
+
+new_fixture advancing-upstream
+printf 'container-watch.lock\n' >> "$fixture/target/.git/info/exclude"
+printf 'upstream data\n' > "$fixture/author/container-watch.lock"
+git -C "$fixture/author" add container-watch.lock
+git -C "$fixture/author" commit --quiet -m 'add lock path'
+before="$(head_commit)"
+CW_TEST_ADVANCE_REMOTE="$fixture/author" run_watch --quiet || fail 'pull of checked upstream commit failed'
+[[ "$(head_commit)" == "$before" ]] || fail 'pull synchronized an unchecked upstream commit'
+[[ -f "$fixture/target/container-watch.lock" && ! -s "$fixture/target/container-watch.lock" ]] || fail 'advancing upstream replaced the active lock'
+if run_watch --quiet; then fail 'subsequent pull over lock path succeeded'; fi
+grep -q 'Lock path is tracked' "$work/output.log" || fail 'subsequent upstream conflict was not reported'
+printf 'PASS: pull uses the checked upstream commit\n'
+
+new_fixture nested-lock
+mkdir "$fixture/author/project"
+printf 'project\n' > "$fixture/author/project/tracked"
+git -C "$fixture/author" add project/tracked
+git -C "$fixture/author" commit --quiet -m 'add project'
+git -C "$fixture/author" push --quiet
+git -C "$fixture/target" pull --quiet
+local_change
+remote_change
+printf 'other work\n' > "$fixture/target/other-work"
+before="$(head_commit)"
+if bash "$script" --quiet --force-reset --target "$fixture/target/project" > "$work/output.log" 2>&1; then
+  fail 'nested target reset ignored work outside the target'
 fi
-[[ "$(head_commit)" == "$before" ]] || fail 'reset with a lock in the checkout changed HEAD'
-grep -q 'Worktree contains' "$work/output.log" || fail 'checkout lock was not reported as a worktree change'
-printf 'PASS: checkout lock blocks a conservative reset\n'
+[[ "$(head_commit)" == "$before" ]] || fail 'nested target reset changed HEAD with other work present'
+grep -q 'Worktree contains' "$work/output.log" || fail 'nested target did not report other work'
+rm "$fixture/target/other-work"
+bash "$script" --quiet --force-reset --target "$fixture/target/project" > "$work/output.log" 2>&1 || fail 'nested target reset with empty lock failed'
+[[ -f "$fixture/target/project/container-watch.lock" ]] || fail 'nested target lock was removed'
+[[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'nested target reset did not select upstream commit'
+printf 'PASS: nested target lock preserves full worktree checks\n'
+
+new_fixture symlink-lock
+local_change
+remote_change
+printf 'existing data\n' > "$fixture/lock-target"
+ln -s "$fixture/lock-target" "$fixture/target/container-watch.lock"
+before="$(head_commit)"
+if run_watch --quiet --force-reset; then fail 'reset with a symlink lock succeeded'; fi
+[[ "$(head_commit)" == "$before" ]] || fail 'symlink lock reset changed HEAD'
+[[ -L "$fixture/target/container-watch.lock" && "$(<"$fixture/lock-target")" == 'existing data' ]] || fail 'symlink lock changed'
+grep -q 'Worktree contains' "$work/output.log" || fail 'symlink lock was not reported'
+printf 'PASS: symlink lock prevents reset\n'
 
 new_fixture interactive
 local_change
@@ -168,6 +251,7 @@ for dirty in staged unstaged untracked ignored; do
   esac
   before="$(head_commit)"
   before_index="$(git -C "$fixture/target" write-tree)"
+  touch "$fixture/target/container-watch.lock"
   before_status="$(git -C "$fixture/target" status --porcelain --untracked-files=all --ignored=matching)"
   if run_watch --quiet --force-reset; then fail "$dirty worktree reset succeeded"; fi
   [[ "$(head_commit)" == "$before" ]] || fail "$dirty worktree changed HEAD"

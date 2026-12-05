@@ -10,7 +10,6 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 TARGET_DIR="$(pwd)"
-LOCK_FILE="$TARGET_DIR/container-watch.lock"
 COMPOSE_SEARCH_DEPTH=1
 SCRIPT_VERSION="1.2.1"
 HEALTH_TIMEOUT_SECONDS=60
@@ -233,7 +232,8 @@ acquire_lock() {
 }
 
 sync_git() {
-  local branch remote upstream head_commit upstream_commit status local_commits index_entries yn
+  local branch remote upstream head_commit upstream_commit status local_commits index_entries yn lock_entries
+  local -a status_paths=()
   local GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-1}"
   if [[ "$QUIET" == true ]]; then
     GIT_TERMINAL_PROMPT=0
@@ -262,6 +262,20 @@ sync_git() {
     log_error "Cannot resolve upstream commit $upstream"
     return 1
   }
+  if ! lock_entries="$(git ls-files -- ':(literal)container-watch.lock')" ||
+     ! status="$(git ls-tree -r --name-only "$head_commit" -- ':(literal)container-watch.lock')"; then
+    log_error "Cannot inspect lock path; no synchronization was attempted"
+    return 1
+  fi
+  lock_entries+="$status"
+  if ! status="$(git ls-tree -r --name-only "$upstream_commit" -- ':(literal)container-watch.lock')"; then
+    log_error "Cannot inspect upstream lock path; no synchronization was attempted"
+    return 1
+  fi
+  if [[ -n "$lock_entries$status" ]]; then
+    log_error "Lock path is tracked in the index, HEAD, or upstream; no synchronization was attempted"
+    return 1
+  fi
 
   if git merge-base --is-ancestor "$head_commit" "$upstream_commit"; then
     status=0
@@ -303,7 +317,10 @@ sync_git() {
           *) log_error "Reset declined; no reset was attempted"; return 1 ;;
         esac
       fi
-      if ! status="$(git status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=none)"; then
+      if [[ -f "$LOCK_FILE" && ! -L "$LOCK_FILE" && ! -s "$LOCK_FILE" ]]; then
+        status_paths=(':(exclude,literal)container-watch.lock')
+      fi
+      if ! status="$(git status --porcelain --untracked-files=all --ignored=matching --ignore-submodules=none -- "${status_paths[@]}")"; then
         log_error "Cannot inspect worktree; no reset was attempted"
         return 1
       fi
@@ -326,7 +343,7 @@ sync_git() {
       return 0
     fi
   fi
-  if ! git pull --ff-only; then
+  if ! git pull --ff-only . "$upstream_commit"; then
     log_error "Failed to pull $upstream; no reset was attempted. Resolve the Git error and retry"
     return 1
   fi
@@ -1317,6 +1334,7 @@ fi
 
 cd "$TARGET_DIR"
 TARGET_DIR="$(pwd)"
+LOCK_FILE="$TARGET_DIR/container-watch.lock"
 
 check_dependencies
 if [[ "$DRY_RUN" == true ]]; then

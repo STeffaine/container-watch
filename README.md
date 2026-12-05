@@ -102,14 +102,15 @@ not a guarantee that the subsequent real run will succeed.
 ## Locking
 
 Normal runs take a nonblocking exclusive `flock` on `container-watch.lock` in
-the working directory from which the script was invoked, before synchronizing
-Git or changing deployment state. This directory is independent of `--target`.
-Runs invoked from the same directory share the lock even with different targets;
-runs invoked from different directories do not, even with the same target. A
+the target directory, before synchronizing Git or changing deployment state.
+The target defaults to the invocation directory. Runs targeting the same
+directory share the lock regardless of where they were invoked; different
+target directories have separate locks, even inside the same repository. A
 concurrent normal run using the same lock fails rather than waiting. The lock
-is released when the run and any processes inheriting its lock descriptor exit, including after an
-error. The file remains in place and must not be deleted or replaced while a
-run is active: a replacement can be locked independently, allowing overlap.
+is released when the run and any processes inheriting its lock descriptor exit,
+including after an error. The file remains in place and must not be deleted or
+replaced while a run is active: a replacement can be locked independently,
+allowing overlap.
 
 `--force-run` opens the same file but does not acquire a lock, even when no
 other run is active. It can overlap both normal and other forced runs, causing
@@ -117,7 +118,7 @@ conflicting Git operations, deployments, or checkpoint writes. Use it only when
 those operations are independently coordinated. The lock is advisory: other
 tools, other filesystem namespaces, and processes not using this same lock are
 not protected. In particular it cannot prevent external changes to Git or
-Docker. The invocation directory must be writable and protected from untrusted
+Docker. The target directory must be writable and protected from untrusted
 replacement; ownership or permissions can prevent other users from opening it,
 and the script does not authenticate the lock file or its symlink target.
 
@@ -315,7 +316,9 @@ retry on the next invocation.
 ## Git Synchronization
 
 The target must be on a branch with a configured upstream. The script fetches
-that branch's configured remote, then normally runs `git pull --ff-only`.
+that branch's configured remote, then normally fast-forwards to the fetched
+upstream commit using `git pull --ff-only` from the local repository. Changes
+published after the fetch are picked up on a subsequent run.
 Local-only commits are retained. Fetch failures and pull failures stop the run
 without resetting, even with `--force-reset`; resolve the reported Git error and
 retry. Unrelated histories also stop without a reset.
@@ -326,11 +329,11 @@ target commit and number of local commits that will be removed from the branch.
 It asks for confirmation unless `--force-reset` is supplied; `--quiet` without
 `--force-reset` fails without prompting. Before resetting, the script requires
 Git to report no staged, unstaged, untracked, or ignored files anywhere in the
-worktree, and rejects assume-unchanged or skip-worktree index entries. This is
-deliberately conservative: even an unrelated ignored `.env` blocks a reset.
-The untracked or ignored lock file also blocks a reset if the invocation
-directory is inside the target worktree. Invoke the script from outside that worktree with `--target`
-when a reset is needed; do not remove an active lock file.
+worktree, except for an empty regular lock file, and rejects assume-unchanged or
+skip-worktree index entries. This is deliberately conservative: even an unrelated
+ignored `.env`, a nonempty lock file, or a lock symlink blocks a reset. The lock
+path must not be tracked in the index, HEAD, or fetched upstream; a conflict
+stops synchronization so Git cannot replace the lock file.
 Back up or otherwise preserve local work before clearing it. The reset does not
 run `git clean` and does not recursively reset submodule worktrees. Local commits
 may be recoverable from the reflog, but should be backed up before authorizing a
