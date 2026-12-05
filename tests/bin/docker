@@ -97,11 +97,19 @@ case "${1:-}" in
         compose_name="${compose_name,,}"
         compose_name="${compose_name//[^a-z0-9_-]/}"
       fi
-      jq -n --arg name "$compose_name" '{name: $name}'
+      if [[ -n "${CW_TEST_CONFIG_SERVICES_JSON:-}" ]]; then
+        jq -n --arg name "$compose_name" --argjson services "$CW_TEST_CONFIG_SERVICES_JSON" '{name: $name, services: $services}'
+      else
+        jq -n --arg name "$compose_name" --arg image "${CW_TEST_EXPECTED_IMAGE:-example:one}" '{name: $name, services: {app: {image: $image}}}'
+      fi
     elif [[ "${2:-}" == --services ]]; then
       printf '%s\n' "${CW_TEST_CONFIG_SERVICES:-app}"
     else
-      printf 'services:\n  app:\n    image: %s\n' "${CW_TEST_EXPECTED_IMAGE:-example:one}"
+      if [[ -n "${CW_TEST_CONFIG_YAML:-}" ]]; then
+        printf '%s\n' "$CW_TEST_CONFIG_YAML"
+      else
+        printf 'services:\n  app:\n    image: %s\n' "${CW_TEST_EXPECTED_IMAGE:-example:one}"
+      fi
     fi
     ;;
   ps)
@@ -139,6 +147,12 @@ case "${1:-}" in
         printf 'container-id-%s\n' "$replica"
       done
     elif [[ " $* " == *" --status running "* ]]; then
+      if [[ " $* " == *" --status running -q "* ]]; then
+        service="${@: -1}"
+        if [[ -n "${CW_TEST_RUNNING_SERVICES:-}" ]] && ! grep -Fxq -- "$service" <<< "$CW_TEST_RUNNING_SERVICES"; then
+          exit 0
+        fi
+      fi
       count="${CW_TEST_REPLICAS:-1}"
       for (( replica=1; replica<=count; replica++ )); do
         printf 'container-id-%s\n' "$replica"

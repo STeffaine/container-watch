@@ -174,6 +174,49 @@ run_watch "$work/normal" || fail 'unchanged rerun returned an error'
 printf 'PASS: pushed change and unchanged rerun\n'
 
 : > "$CW_TEST_DOCKER_LOG"
+new_fixture new-service
+run_watch "$work/new-service" || fail 'initial new-service fixture run failed'
+printf 'services:\n  app:\n    image: example:two\n    depends_on:\n      - added\n  stopped:\n    image: example:one\n  added:\n    image: example:one\n' > "$work/new-service/author/project/compose.yml"
+git -C "$work/new-service/author" add .
+git -C "$work/new-service/author" commit --quiet -m 'add service dependency'
+git -C "$work/new-service/author" push --quiet
+export CW_TEST_CONFIG_SERVICES=$'app\nstopped\nadded'
+: > "$CW_TEST_DOCKER_LOG"
+run_watch "$work/new-service" || fail 'update with a new service failed'
+[[ "$(up_count)" == 1 ]] || fail 'new service update did not deploy exactly once'
+grep -Eq $'/project\tcompose (.* )?up -d --no-deps .*--scale app=1 app$' "$CW_TEST_DOCKER_LOG" || fail 'new service update did not select only the running service without dependencies'
+grep -Eq $'/project\tcompose (.* )?pull app$' "$CW_TEST_DOCKER_LOG" || fail 'new service update did not limit the pull to the running service'
+if grep -Eq $'\tcompose (.* )?down( |$)|\timage prune' "$CW_TEST_DOCKER_LOG"; then
+  fail 'new service update performed unintended cleanup'
+fi
+run_watch "$work/new-service" || fail 'unchanged new-service rerun failed'
+[[ "$(up_count)" == 1 ]] || fail 'unchanged new-service rerun deployed again'
+unset CW_TEST_CONFIG_SERVICES
+printf 'PASS: new and stopped services remain stopped, including dependencies\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture multiple-commits
+run_watch "$work/multiple-commits" || fail 'initial multiple-commits fixture run failed'
+printf 'first change\n' > "$work/multiple-commits/author/project/first.conf"
+git -C "$work/multiple-commits/author" add .
+git -C "$work/multiple-commits/author" commit --quiet -m 'change first project'
+printf 'second change\n' > "$work/multiple-commits/author/other/second.conf"
+git -C "$work/multiple-commits/author" add .
+git -C "$work/multiple-commits/author" commit --quiet -m 'change second project'
+printf 'unrelated change\n' > "$work/multiple-commits/author/unrelated.txt"
+git -C "$work/multiple-commits/author" add .
+git -C "$work/multiple-commits/author" commit --quiet -m 'change unrelated file'
+git -C "$work/multiple-commits/author" push --quiet
+: > "$CW_TEST_DOCKER_LOG"
+run_watch "$work/multiple-commits" || fail 'multiple-commit update failed'
+[[ "$(grep -Ec $'/project\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)" == 1 ]] || fail 'first commit project did not deploy exactly once'
+[[ "$(grep -Ec $'/other\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)" == 1 ]] || fail 'second commit project did not deploy exactly once'
+[[ "$(up_count)" == 2 ]] || fail 'multiple commits selected unexpected projects'
+run_watch "$work/multiple-commits" || fail 'unchanged multiple-commit rerun failed'
+[[ "$(up_count)" == 2 ]] || fail 'unchanged multiple-commit rerun deployed again'
+printf 'PASS: all affected projects across multiple upstream commits\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 new_fixture force-recreate
 export CW_TEST_REPLICAS=2
 bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/force-recreate/target/project" > "$work/force-recreate/output.log" 2>&1 || fail 'force-all returned an error'
@@ -728,6 +771,25 @@ run_image_check "$work/image-yes" y || fail 'positive image mismatch prompt retu
 grep -q 'inspect --format {{.Config.Image}} container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first replica was skipped before mismatch handling'
 grep -q 'inspect --format {{.Config.Image}} container-id-2' "$CW_TEST_DOCKER_LOG" || fail 'mixed second replica was not inspected'
 printf 'PASS: positive mismatch prompt answer\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+unset CW_TEST_IMAGE_MISMATCH_ID CW_TEST_IMAGE_ACTUAL
+export CW_TEST_CONFIG_SERVICES=$'api-v1\napi.v1'
+export CW_TEST_RUNNING_SERVICES='api.v1'
+export CW_TEST_CONFIG_SERVICES_JSON='{"api-v1":{"image":"example:wrong"},"api.v1":{"image":"example:one"}}'
+export CW_TEST_EXPECTED_IMAGE=example:one
+new_fixture dotted-service
+if ! run_image_check "$work/dotted-service" n; then
+  cat "$work/dotted-service/image-check.log" >&2
+  fail 'dotted service image check returned an error'
+fi
+if grep -q '\[MISMATCH\]' "$work/dotted-service/image-check.log"; then
+  cat "$work/dotted-service/image-check.log" >&2
+  fail 'dotted service name matched a different Compose service image'
+fi
+grep -q 'Expected image: example:one' "$work/dotted-service/image-check.log" || fail 'dotted service image was not selected exactly'
+unset CW_TEST_CONFIG_SERVICES CW_TEST_RUNNING_SERVICES CW_TEST_CONFIG_SERVICES_JSON
+printf 'PASS: Compose service names are matched literally during image checks\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 unset CW_TEST_IMAGE_MISMATCH_ID CW_TEST_IMAGE_ACTUAL

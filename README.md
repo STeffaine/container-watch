@@ -370,9 +370,9 @@ and registry pulls remain untested.
 - Readiness only checks container running/health status; it cannot establish
     application-level readiness, and it does not automatically roll back an
     unsuccessful deployment.
-- Image mismatch detection assumes standard Compose configuration formats;
-    image-ID drift checks pull moving tags by default, or all tags when
-    `--check-all-image-ids` is set.
+- Image mismatch checks compare configured `image:` references and skip
+    build-only services without a resolved image. Image-ID drift checks pull
+    moving tags by default, or all tags when `--check-all-image-ids` is set.
 - Changes to shared files outside a project directory trigger updates only when
     explicitly declared as described above; detection does not guarantee a build
     or restart. Removed services and projects are intentionally left in

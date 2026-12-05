@@ -42,7 +42,7 @@ write_compose() {
   local revision="$1"
   local health="$2"
   {
-    printf '%s\n' "name: \${CW_TEST_PROJECT_NAME}" 'services:' '  app:' '    image: busybox:latest' '    command: sleep 3600' '    labels:' "      test.revision: $revision"
+    printf '%s\n' "name: \${CW_TEST_PROJECT_NAME}" 'services:' '  app:' "    image: \${CW_TEST_IMAGE:-busybox:latest}" '    command: sleep 3600' '    labels:' "      test.revision: $revision"
     if [[ "$health" == unhealthy ]]; then
       printf '%s\n' '    healthcheck:' '      test: ["CMD", "false"]' '      interval: 1s' '      timeout: 1s' '      retries: 1'
     fi
@@ -64,6 +64,10 @@ run_image_check() {
   bash "$script" --quiet --force-run --check-images --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1
 }
 
+run_interactive_image_check() {
+  printf 'n\n' | bash "$script" --force-run --check-images --target "$work/target" > "$work/output.log" 2>&1
+}
+
 git init --quiet --bare "$work/origin.git"
 git clone --quiet "$work/origin.git" "$work/author" 2>/dev/null
 git -C "$work/author" config user.name 'Container Watch Test'
@@ -80,6 +84,14 @@ git -C "$work/author" push --quiet -u origin HEAD
 git clone --quiet "$work/origin.git" "$work/target"
 real_compose up -d --pull never --scale app=2 app
 run_image_check || fail 'scaled running replicas failed image consistency check'
+printf 'CW_TEST_IMAGE=docker.io/library/busybox:latest\n' > "$work/target/.env"
+printf 'CW_TEST_IMAGE=busybox:latest\n' > "$work/target/project/.env"
+run_interactive_image_check || fail 'image check with distinct target and project environments failed'
+if grep -q '\[MISMATCH\]' "$work/output.log"; then
+  fail 'image inspection used a different .env context from the project deployment'
+fi
+rm "$work/target/.env" "$work/target/project/.env"
+printf 'PASS: image inspection uses the project .env context\n'
 mapfile -t container_ids < <(real_compose ps -q app)
 for container_id in "${container_ids[@]}"; do
   [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.override"}}' "$container_id")" == applied ]] || fail 'real Compose did not merge the selected override file'

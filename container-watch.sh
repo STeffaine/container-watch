@@ -360,37 +360,8 @@ get_expected_service_image() {
   local compose_file="$1"
   local service_name="$2"
 
-  run_compose "$compose_file" config 2>/dev/null | awk -v svc="$service_name" '
-    /^services:[[:space:]]*$/ {
-      in_services=1
-      in_target=0
-      next
-    }
-
-    in_services && /^[^[:space:]]/ {
-      in_services=0
-      in_target=0
-    }
-
-    !in_services {
-      next
-    }
-
-    $0 ~ ("^  " svc ":[[:space:]]*$") {
-      in_target=1
-      next
-    }
-
-    in_target && $0 ~ /^  [^[:space:]][^:]*:[[:space:]]*$/ {
-      in_target=0
-    }
-
-    in_target && $0 ~ /^    image:[[:space:]]*/ {
-      sub(/^    image:[[:space:]]*/, "", $0)
-      print $0
-      exit
-    }
-  '
+  run_compose "$compose_file" config --format json 2>/dev/null |
+    jq -r --arg service "$service_name" '.services[$service].image // ""'
 }
 
 parse_compose_options() {
