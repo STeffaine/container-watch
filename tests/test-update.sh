@@ -422,6 +422,65 @@ done
 printf 'PASS: Compose override is consistent across operations\n'
 
 : > "$CW_TEST_DOCKER_LOG"
+new_fixture compose-options
+push_change "$work/compose-options"
+export CW_TEST_DOCKER_ARGS_LOG="$work/compose-options/args.log"
+printf '%s\n' "CW_COMPOSE_UP_OPTIONS=\"--timeout 10 --label 'key=hello world' --label literal=\$(touch\\ marker)\"" 'CW_COMPOSE_DOWN_OPTIONS="--timeout 3 --remove-orphans"' > "$work/compose-options/target/project/.env"
+run_watch "$work/compose-options" || fail 'quoted Compose options failed'
+grep -Fq -- '--timeout 10 --label key=hello\ world --label literal=\$\(touch\ marker\)' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'quoted, escaped, or literal up arguments were not preserved'
+grep -Fq -- 'down --timeout 3 --remove-orphans ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'explicit down options were not passed as arguments'
+[[ ! -e "$work/compose-options/target/project/marker" ]] || fail '.env content was executed'
+printf 'PASS: quoted Compose options and explicit down\n'
+
+: > "$CW_TEST_DOCKER_ARGS_LOG"
+printf '%s\n' 'CW_COMPOSE_UP_OPTIONS=--label="hello world" --label mixed" quoted" --label escaped\ space' "CW_COMPOSE_DOWN_OPTIONS='--timeout \"3\"'" > "$work/compose-options/target/project/.env"
+bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/compose-options/target/project" > "$work/compose-options/output.log" 2>&1 || fail 'mixed option quoting failed'
+grep -Fq -- '--label=hello\ world --label mixed\ quoted --label escaped\ space ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'mixed quoted and escaped arguments were not preserved'
+grep -Fq -- 'down --timeout 3 ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'single-quoted down wrapper was not parsed'
+printf 'PASS: mixed token quotes and escapes\n'
+
+for empty in '' '""' "''" '   '; do
+  : > "$CW_TEST_DOCKER_LOG"
+  : > "$CW_TEST_DOCKER_ARGS_LOG"
+  printf 'CW_COMPOSE_DOWN_OPTIONS=%s\nCW_COMPOSE_UP_OPTIONS=--timeout 10\n' "$empty" > "$work/compose-options/target/project/.env"
+  bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/compose-options/target/project" > "$work/compose-options/output.log" 2>&1 || fail 'empty down options failed'
+  if grep -Eq $'\tcompose (.* )?down( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'empty down options triggered cleanup'; fi
+  grep -Fq -- 'up -d --no-deps --timeout 10 ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'unquoted options were not preserved'
+done
+printf 'PASS: empty down options never trigger cleanup\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture invalid-compose-options
+push_change "$work/invalid-compose-options"
+for invalid in 'CW_COMPOSE_UP_OPTIONS=--timeout "unterminated' "CW_COMPOSE_DOWN_OPTIONS=--timeout 'unterminated" "CW_COMPOSE_UP_OPTIONS=--timeout 10\\" 'CW_COMPOSE_DOWN_OPTIONS=--timeout ""'; do
+  printf '%s\n' "$invalid" > "$work/invalid-compose-options/target/project/.env"
+  : > "$CW_TEST_DOCKER_LOG"
+  if run_watch "$work/invalid-compose-options"; then fail 'malformed options returned success'; fi
+  grep -q 'Invalid CW_COMPOSE_' "$work/invalid-compose-options/output.log" || fail 'malformed options were not explained'
+  if grep -Eq $'\tcompose (.* )?(pull|down|up)( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'malformed options triggered deployment'; fi
+done
+printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS=--timeout 1' 'CW_COMPOSE_DOWN_OPTIONS=--timeout 2' > "$work/invalid-compose-options/target/project/.env"
+: > "$CW_TEST_DOCKER_LOG"
+if run_watch "$work/invalid-compose-options"; then fail 'duplicate down options returned success'; fi
+grep -q 'Duplicate CW_COMPOSE_DOWN_OPTIONS' "$work/invalid-compose-options/output.log" || fail 'duplicate options were not explained'
+if grep -Eq $'\tcompose (.* )?(pull|down|up)( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'duplicate options triggered deployment'; fi
+printf '%s\n' 'CW_COMPOSE_UP_OPTIONS=--timeout 10' > "$work/invalid-compose-options/target/project/.env"
+run_watch "$work/invalid-compose-options" || fail 'corrected options did not retry'
+[[ "$(up_count)" == 1 ]] || fail 'invalid options advanced the deployment checkpoint'
+unset CW_TEST_DOCKER_ARGS_LOG
+printf 'PASS: malformed and duplicate options fail before deployment and retry\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture image-options-invalid
+printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS="unterminated' > "$work/image-options-invalid/target/project/.env"
+export CW_TEST_IMAGE_MISMATCH_ID=container-id-1
+if run_image_check "$work/image-options-invalid" '' --quiet; then fail 'invalid image-redeploy options returned success'; fi
+grep -q 'Invalid CW_COMPOSE_DOWN_OPTIONS' "$work/image-options-invalid/image-check.log" || fail 'invalid image-redeploy options were not reported'
+if grep -Eq $'\tcompose (.* )?(pull|down|up)( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'invalid image-redeploy options triggered deployment'; fi
+unset CW_TEST_IMAGE_MISMATCH_ID
+printf 'PASS: image-mismatch redeployment rejects invalid options\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 new_fixture shared-paths
 mkdir "$work/shared-paths/author/shared files"
 printf 'initial\n' > "$work/shared-paths/author/shared files/existing.conf"

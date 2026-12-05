@@ -2,6 +2,10 @@
 set -euo pipefail
 
 printf '%s\t%s\n' "$PWD" "$*" >> "$CW_TEST_DOCKER_LOG"
+if [[ -n "${CW_TEST_DOCKER_ARGS_LOG:-}" ]]; then
+  printf '%q ' "$@" >> "$CW_TEST_DOCKER_ARGS_LOG"
+  printf '\n' >> "$CW_TEST_DOCKER_ARGS_LOG"
+fi
 
 if [[ "$1" == compose && "${2:-}" == version ]]; then
   exit 0
@@ -139,6 +143,8 @@ case "${1:-}" in
     fi
     ;;
   pull)
+    ;;
+  down)
     ;;
   up)
     if [[ -e "$CW_TEST_FAIL_UP_FILE" ]] && { [[ ! -s "$CW_TEST_FAIL_UP_FILE" ]] || [[ "$PWD" == */"$(<"$CW_TEST_FAIL_UP_FILE")" ]]; }; then

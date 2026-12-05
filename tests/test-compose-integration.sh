@@ -133,6 +133,14 @@ for container_id in "${container_ids[@]}"; do
 done
 printf 'PASS: real Compose unhealthy deployment and recovery\n'
 
+printf '%s\n' 'CW_COMPOSE_UP_OPTIONS="--timeout '\''3'\''"' 'CW_COMPOSE_DOWN_OPTIONS="--timeout '\''3'\''"' > "$work/author/project/.env"
+commit_change 'configure compose options'
+run_watch || fail 'quoted up and down options failed with real Compose'
+mapfile -t container_ids < <(real_compose ps -q app)
+[[ ${#container_ids[@]} -eq 2 ]] || fail 'explicit down and up did not restore both replicas'
+[[ "$(real_compose ps --status running --services)" == app ]] || fail 'explicit down and up started a stopped service'
+printf 'PASS: real Compose quoted up and down options\n'
+
 mkdir -p "$work/target/collision/project"
 printf 'name: %s\nservices:\n  app:\n    image: busybox:latest\n    command: sleep 3600\n' "$CW_TEST_PROJECT_NAME" > "$work/target/collision/project/compose.yml"
 before_collision="$(real_compose ps -q app | xargs)"

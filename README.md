@@ -211,6 +211,32 @@ Without this setting, removed services and projects are never cleaned up by
 container-watch. Compose file selection errors do not trigger cleanup or
 deployment.
 
+Each selected project's `.env` may contain one assignment each for
+`CW_COMPOSE_UP_OPTIONS` and `CW_COMPOSE_DOWN_OPTIONS`, starting at the
+beginning of a line with no spaces around `=`. Their values are lists of
+Compose arguments, not shell commands. For example:
+
+```dotenv
+CW_COMPOSE_UP_OPTIONS="--timeout '30' --pull always"
+CW_COMPOSE_DOWN_OPTIONS="--timeout 30"
+```
+
+Spaces and tabs separate arguments. Single and double quotes group text within
+an argument; adjacent quoted and unquoted text is joined. Backslash escapes the
+next character outside single quotes. A matching pair of quotes enclosing the
+entire value is first removed as an `.env` wrapper, so quote individual
+arguments inside that wrapper when they contain spaces. An empty or whitespace-only
+value, including `""` or `''`, supplies no options and does not opt in to
+`down`. Empty individual arguments, unmatched quotes, trailing backslashes,
+carriage returns, and duplicate assignments are rejected before that project's
+deployment pull, down, or up; a failed deployment remains eligible for retry.
+Values must fit on one line. There is no variable expansion, command substitution,
+shell execution, or comment syntax in these values: `$`, backticks, `#`, and
+other shell metacharacters are literal. Compose still reads `.env` for its own
+configuration, so use syntax it accepts as well. These options are passed to
+Compose without validating whether Compose supports them; avoid options that
+conflict with container-watch's service selection or scale settings.
+
 After updating, the script polls all Compose containers for each selected
 service, including stopped containers, until the expected replica count is
 present and every replica is running. Containers without health checks are

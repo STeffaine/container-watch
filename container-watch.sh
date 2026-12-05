@@ -385,6 +385,64 @@ get_expected_service_image() {
   '
 }
 
+parse_compose_options() {
+  local value="$1"
+  local character quote='' token='' started=false
+  local index closing=-1
+  PARSED_OPTIONS=()
+
+  if [[ "$value" == \"* || "$value" == \'* ]]; then
+    quote="${value:0:1}"
+    for (( index=1; index<${#value}; index++ )); do
+      character="${value:index:1}"
+      if [[ "$character" == \\ && "$quote" == '"' ]]; then
+        index=$((index + 1))
+      elif [[ "$character" == "$quote" ]]; then
+        closing="$index"
+        break
+      fi
+    done
+    if (( closing == ${#value} - 1 )); then
+      value="${value:1:${#value}-2}"
+    fi
+  fi
+
+  quote=''
+  for (( index=0; index<${#value}; index++ )); do
+    character="${value:index:1}"
+    if [[ "$character" == $'\r' ]]; then
+      return 1
+    elif [[ "$quote" == "'" ]]; then
+      if [[ "$character" == "'" ]]; then quote=''; else token+="$character"; fi
+    elif [[ "$character" == \\ ]]; then
+      index=$((index + 1))
+      if (( index >= ${#value} )); then return 1; fi
+      token+="${value:index:1}"
+      started=true
+    elif [[ -n "$quote" ]]; then
+      if [[ "$character" == "$quote" ]]; then quote=''; else token+="$character"; fi
+    elif [[ "$character" == "'" || "$character" == '"' ]]; then
+      quote="$character"
+      started=true
+    elif [[ "$character" == ' ' || "$character" == $'\t' ]]; then
+      if [[ "$started" == true ]]; then
+        [[ -n "$token" ]] || return 1
+        PARSED_OPTIONS+=("$token")
+        token=''
+        started=false
+      fi
+    else
+      token+="$character"
+      started=true
+    fi
+  done
+  [[ -z "$quote" ]] || return 1
+  if [[ "$started" == true ]]; then
+    [[ -n "$token" ]] || return 1
+    PARSED_OPTIONS+=("$token")
+  fi
+}
+
 load_project_env_options() {
   local compose_dir="$1"
 
@@ -397,19 +455,39 @@ load_project_env_options() {
     return
   fi
 
-  local down_opts
-  local up_opts
-
-  down_opts="$(grep '^CW_COMPOSE_DOWN_OPTIONS=' "$env_file" | cut -d '=' -f2- || true)"
-  up_opts="$(grep '^CW_COMPOSE_UP_OPTIONS=' "$env_file" | cut -d '=' -f2- || true)"
-
-  if [[ -n "$down_opts" ]]; then
-    read -r -a COMPOSE_DOWN_OPTIONS <<< "$down_opts"
-  fi
-
-  if [[ -n "$up_opts" ]]; then
-    read -r -a COMPOSE_UP_OPTIONS <<< "$up_opts"
-  fi
+  local line name value
+  local up_seen=false down_seen=false
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      CW_COMPOSE_UP_OPTIONS=*)
+        name=CW_COMPOSE_UP_OPTIONS
+        if [[ "$up_seen" == true ]]; then
+          log_error "Duplicate $name in $env_file"
+          return 1
+        fi
+        up_seen=true
+        ;;
+      CW_COMPOSE_DOWN_OPTIONS=*)
+        name=CW_COMPOSE_DOWN_OPTIONS
+        if [[ "$down_seen" == true ]]; then
+          log_error "Duplicate $name in $env_file"
+          return 1
+        fi
+        down_seen=true
+        ;;
+      *) continue ;;
+    esac
+    value="${line#*=}"
+    if ! parse_compose_options "$value"; then
+      log_error "Invalid $name in $env_file"
+      return 1
+    fi
+    if [[ "$name" == CW_COMPOSE_UP_OPTIONS ]]; then
+      COMPOSE_UP_OPTIONS=("${PARSED_OPTIONS[@]}")
+    else
+      COMPOSE_DOWN_OPTIONS=("${PARSED_OPTIONS[@]}")
+    fi
+  done < "$env_file"
 }
 
 discover_projects() {
@@ -814,7 +892,7 @@ redeploy_project() {
     return 0
   fi
 
-  load_project_env_options "$compose_dir"
+  load_project_env_options "$compose_dir" || return 1
 
   log_info "Updating project: $project_name"
 
