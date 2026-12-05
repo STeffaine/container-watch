@@ -23,6 +23,7 @@ CHECK_IMAGES=false
 PRUNE_IMAGES=false
 QUIET=false
 CHECK_ALL_IMAGE_IDS=false
+DRY_RUN=false
 
 
 IGNORE_IMAGES=()
@@ -40,6 +41,7 @@ Options:
   -q, --quiet : Disable container-watch prompts and Git terminal credential prompts; auto-redeploy image mismatches (logs remain enabled)
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
   -a, --force-all : Recreates running services in all non-ignored projects, regardless of changes
+  -n, --dry-run : Preview actions without changing Git, Docker, or deployment state
   -d, --depth N : Search project directories up to N levels below target (0-2147483646; default: 1)
   --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
   --health-interval N : Seconds between readiness checks (default: 2)
@@ -101,6 +103,11 @@ while [[ $# -gt 0 ]]; do
 
     -a|--force-all)
       FORCE_ALL=true
+      shift
+      ;;
+
+    -n|--dry-run)
+      DRY_RUN=true
       shift
       ;;
 
@@ -322,6 +329,41 @@ sync_git() {
   if ! git pull --ff-only; then
     log_error "Failed to pull $upstream; no reset was attempted. Resolve the Git error and retry"
     return 1
+  fi
+}
+
+preview_git() {
+  local branch upstream head_commit upstream_commit local_commits
+  branch="$(git symbolic-ref --quiet --short HEAD)" || {
+    log_error "Cannot synchronize a detached HEAD; check out a branch with an upstream"
+    return 1
+  }
+  if [[ -z "$(git config --get "branch.$branch.remote" || true)" ]] || ! git config --get "branch.$branch.merge" >/dev/null; then
+    log_error "No upstream tracking branch for $branch; configure one with git branch --set-upstream-to"
+    return 1
+  fi
+  log_info "Dry run: would fetch the configured remote and synchronize $branch; no network access or Git changes performed"
+  upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+  if [[ -z "$upstream" ]]; then
+    log_warn "Dry run: upstream is not available locally; synchronization cannot be predicted"
+    return 0
+  fi
+  head_commit="$(git rev-parse --verify 'HEAD^{commit}')" || return 1
+  upstream_commit="$(git rev-parse --verify "${upstream}^{commit}")" || return 1
+  if [[ "$head_commit" == "$upstream_commit" ]]; then
+    log_info "Dry run: cached upstream $upstream matches HEAD; it may be stale"
+  elif git merge-base --is-ancestor "$head_commit" "$upstream_commit"; then
+    log_warn "Dry run: would fast-forward to cached $upstream ($upstream_commit), subject to fetch and worktree checks"
+  elif git merge-base --is-ancestor "$upstream_commit" "$head_commit"; then
+    log_info "Dry run: HEAD is ahead of cached $upstream; local commits would be retained"
+  elif git merge-base "$head_commit" "$upstream_commit" >/dev/null; then
+    local_commits="$(git rev-list --count "$upstream_commit..$head_commit")" || return 1
+    log_warn "Dry run: cached $upstream has diverged; a reset to $upstream_commit would discard $local_commits local commit(s) and requires authorization and a clean worktree"
+  else
+    log_warn "Dry run: HEAD and cached $upstream have no common ancestor; synchronization would fail unless fetching changes this"
+  fi
+  if [[ "$head_commit" != "$upstream_commit" ]]; then
+    log_warn "Dry run: project actions use the current checkout, not the upstream tree; cached upstream may be stale"
   fi
 }
 
@@ -645,6 +687,9 @@ setup_deployment_state() {
   git_dir="$(git rev-parse --absolute-git-dir)"
   target_key="$(printf '%s' "$TARGET_DIR" | git hash-object --stdin)"
   STATE_DIR="$git_dir/container-watch/$target_key"
+  if [[ "$DRY_RUN" == true ]]; then
+    return
+  fi
   mkdir -p "$STATE_DIR/projects"
 
   if [[ ! -f "$STATE_DIR/baseline" ]]; then
@@ -655,6 +700,8 @@ setup_deployment_state() {
 register_project_path() {
   local compose_file="$1"
   local registry="$STATE_DIR/projects/registry"
+
+  [[ "$DRY_RUN" == true ]] && return 0
 
   if ! grep -Fxq "$compose_file" "$registry" 2>/dev/null; then
     printf '%s\n' "$compose_file" >> "$registry"
@@ -825,17 +872,19 @@ redeploy_project() {
       replica_scales+=("--scale" "$service=$service_count")
       service_expectations+=("$service" "$service_count")
     done < "$pending_file"
-    local temporary
-    temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
-    {
+    if [[ "$DRY_RUN" != true ]]; then
+      local temporary
+      temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
+      {
       if [[ "$force_recreate" == true ]]; then
         printf '%s\n' '!force-recreate'
       fi
       for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
         printf '%s=%s\n' "${running_services[$service_index]}" "${service_expectations[$((service_index * 2 + 1))]}"
       done
-    } > "$temporary"
-    mv "$temporary" "$pending_file"
+      } > "$temporary"
+      mv "$temporary" "$pending_file"
+    fi
   else
     services="$(run_compose "$compose_path" ps --services --status running)"
     if [[ -z "$services" ]]; then
@@ -862,7 +911,7 @@ redeploy_project() {
     done
     running_services=("${selected_running_services[@]}")
 
-    if [[ -n "$pending_file" && ${#running_services[@]} -gt 0 ]]; then
+    if [[ "$DRY_RUN" != true && -n "$pending_file" && ${#running_services[@]} -gt 0 ]]; then
       local temporary
       temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
       {
@@ -900,6 +949,22 @@ redeploy_project() {
     recreation_options+=(--force-recreate)
   fi
 
+  if [[ "$DRY_RUN" == true ]]; then
+    log_info "Dry run: planning update for project: $project_name"
+    printf '[DRY RUN] %s: compose pull' "$project_name"
+    printf ' %q' "${running_services[@]}"
+    printf '\n'
+    if [[ ${#COMPOSE_DOWN_OPTIONS[@]} -gt 0 ]]; then
+      printf '[DRY RUN] %s: compose down' "$project_name"
+      printf ' %q' "${COMPOSE_DOWN_OPTIONS[@]}"
+      printf '\n'
+    fi
+    printf '[DRY RUN] %s: compose up -d --no-deps' "$project_name"
+    printf ' %q' "${COMPOSE_UP_OPTIONS[@]}" "${recreation_options[@]}" "${replica_scales[@]}" "${running_services[@]}"
+    printf '\n[DRY RUN] %s: verify replica health\n' "$project_name"
+    return 0
+  fi
+
   log_info "Updating project: $project_name"
 
   (
@@ -930,6 +995,12 @@ redeploy_for_image_issue() {
   local compose_file="$1"
   local project_name="$2"
   local yn=""
+
+  if [[ "$DRY_RUN" == true ]]; then
+    log_info "Dry run: image mismatch would trigger a redeployment in quiet mode or a confirmation prompt otherwise"
+    redeploy_project "$compose_file" "$project_name"
+    return
+  fi
 
   if [[ "$QUIET" == true ]]; then
     redeploy_project "$compose_file" "$project_name"
@@ -1055,6 +1126,11 @@ check_images() {
       if [[ "$CHECK_ALL_IMAGE_IDS" == true ]] || is_latest_image "$expected"; then
         log_info "Checking pulled image ID drift for $project_name/$svc ($expected)"
 
+        if [[ "$DRY_RUN" == true ]]; then
+          log_warn "Dry run: would pull $expected to check image ID drift; remote drift cannot be determined without pulling"
+          continue
+        fi
+
         if ! docker pull "$expected" >/dev/null 2>&1; then
           log_error "Image pull failed for $expected; image check failed"
           return 1
@@ -1146,8 +1222,10 @@ main_update_flow() {
 
     if [[ -f "$checkpoint" ]]; then
       baseline="$(<"$checkpoint")"
-    else
+    elif [[ -f "$STATE_DIR/baseline" ]]; then
       baseline="$(<"$STATE_DIR/baseline")"
+    else
+      baseline="$current_commit"
     fi
 
     if [[ "$FORCE_ALL" == true || -f "$pending_file" ]]; then
@@ -1188,12 +1266,24 @@ main_update_flow() {
     fi
 
     if [[ "$should_update" == true ]]; then
+      if [[ "$DRY_RUN" == true ]]; then
+        if [[ -f "$pending_file" ]]; then
+          log_info "Dry run: $project_name has a pending retry"
+        elif [[ "$FORCE_ALL" == true ]]; then
+          log_info "Dry run: $project_name selected by --force-all"
+        else
+          log_info "Dry run: tracked changes selected $project_name"
+          git diff --name-only "$baseline" "$current_commit" -- "${diff_paths[@]}"
+        fi
+      fi
       redeploy_project "$compose_file" "$project_name" "$pending_file"
       updated_any=true
     fi
 
-    PENDING_CHECKPOINTS+=("$checkpoint" "$current_commit")
-    rm -f "$pending_file"
+    if [[ "$DRY_RUN" != true ]]; then
+      PENDING_CHECKPOINTS+=("$checkpoint" "$current_commit")
+      rm -f "$pending_file"
+    fi
   done
 
   if [[ "$updated_any" == false ]]; then
@@ -1209,6 +1299,10 @@ commit_checkpoints() {
 }
 
 prune_images() {
+  if [[ "$DRY_RUN" == true ]]; then
+    log_info "Dry run: would prune dangling images across the Docker daemon"
+    return
+  fi
   log_info "Pruning dangling images"
   if ! docker image prune -f; then
     log_error "Failed to prune dangling images"
@@ -1225,10 +1319,18 @@ cd "$TARGET_DIR"
 TARGET_DIR="$(pwd)"
 
 check_dependencies
-acquire_lock
+if [[ "$DRY_RUN" == true ]]; then
+  log_warn "Dry run: no lock acquired; concurrent changes can make this preview inaccurate"
+else
+  acquire_lock
+fi
 log_info "container-watch.sh v$SCRIPT_VERSION"
 setup_deployment_state
-sync_git
+if [[ "$DRY_RUN" == true ]]; then
+  preview_git
+else
+  sync_git
+fi
 
 project_list="$(discover_projects)"
 if [[ -n "$project_list" ]]; then
@@ -1249,5 +1351,9 @@ if [[ "$PRUNE_IMAGES" == true ]]; then
 fi
 
 commit_checkpoints
-log_success "Completed successfully"
+if [[ "$DRY_RUN" == true ]]; then
+  log_success "Dry run completed; no changes made"
+else
+  log_success "Completed successfully"
+fi
 exit 0

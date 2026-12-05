@@ -74,6 +74,71 @@ up_count() {
   grep -Ec $'\tcompose (.* )?up (-d|--no-deps)' "$CW_TEST_DOCKER_LOG" || true
 }
 
+new_fixture dry-run-first
+push_change "$work/dry-run-first"
+dry_head="$(git -C "$work/dry-run-first/target" rev-parse HEAD)"
+dry_upstream="$(git -C "$work/dry-run-first/target" rev-parse '@{u}')"
+: > "$CW_TEST_DOCKER_LOG"
+bash "$script" -n --force-all --prune-images --target "$work/dry-run-first/target" > "$work/dry-run-first/output.log" 2>&1 || fail 'first dry run failed'
+[[ ! -e "$work/dry-run-first/target/.git/container-watch" ]] || fail 'dry run created deployment state'
+[[ ! -e "$work/lock" ]] || fail 'dry run created a lock file'
+[[ "$(git -C "$work/dry-run-first/target" rev-parse HEAD)" == "$dry_head" ]] || fail 'dry run changed HEAD'
+[[ "$(git -C "$work/dry-run-first/target" rev-parse '@{u}')" == "$dry_upstream" ]] || fail 'dry run fetched upstream'
+grep -q 'cached upstream .* may be stale\|cached upstream .* matches HEAD; it may be stale' "$work/dry-run-first/output.log" || fail 'dry run did not explain stale upstream'
+grep -q 'compose up -d --no-deps --force-recreate --scale app=1 app' "$work/dry-run-first/output.log" || fail 'dry run did not preview forced deployment'
+grep -q 'would prune dangling images' "$work/dry-run-first/output.log" || fail 'dry run did not preview pruning'
+if grep -Eq $'\t(compose .* (pull|down|up)( |$)|pull |image prune)' "$CW_TEST_DOCKER_LOG"; then fail 'dry run changed Docker state'; fi
+printf 'PASS: first dry run does not fetch, lock, deploy, prune, or create state\n'
+
+new_fixture dry-run-changes
+run_watch "$work/dry-run-changes" || fail 'dry-run change baseline failed'
+push_change "$work/dry-run-changes"
+git -C "$work/dry-run-changes/target" pull --quiet --ff-only
+cp -a "$work/dry-run-changes/target/.git/container-watch" "$work/dry-run-changes-state"
+: > "$CW_TEST_DOCKER_LOG"
+bash "$script" --dry-run --target "$work/dry-run-changes/target" > "$work/dry-run-changes/output.log" 2>&1 || fail 'changed-project dry run failed'
+grep -q 'tracked changes selected project' "$work/dry-run-changes/output.log" || fail 'dry run did not identify changed project'
+grep -q '^project/compose.yml$' "$work/dry-run-changes/output.log" || fail 'dry run did not list changed file'
+diff -r "$work/dry-run-changes-state" "$work/dry-run-changes/target/.git/container-watch" >/dev/null || fail 'changed-project dry run advanced state'
+run_watch "$work/dry-run-changes" || fail 'update after changed-project dry run failed'
+[[ "$(up_count)" == 1 ]] || fail 'dry run consumed the tracked update'
+printf 'PASS: dry run reports tracked changes without consuming the update\n'
+
+new_fixture dry-run-retry
+run_watch "$work/dry-run-retry" || fail 'dry-run retry baseline failed'
+push_change "$work/dry-run-retry"
+touch "$CW_TEST_FAIL_UP_FILE"
+if run_watch "$work/dry-run-retry"; then fail 'dry-run retry setup unexpectedly succeeded'; fi
+rm "$CW_TEST_FAIL_UP_FILE"
+printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS="--timeout 3 --remove-orphans"' 'CW_COMPOSE_UP_OPTIONS="--timeout 10"' > "$work/dry-run-retry/target/project/.env"
+cp -a "$work/dry-run-retry/target/.git/container-watch" "$work/dry-run-state"
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_REPLICAS=2
+bash "$script" --dry-run --target "$work/dry-run-retry/target" </dev/null > "$work/dry-run-retry/output.log" 2>&1 || fail 'pending dry run failed'
+unset CW_TEST_REPLICAS
+diff -r "$work/dry-run-state" "$work/dry-run-retry/target/.git/container-watch" >/dev/null || fail 'dry run changed pending state or checkpoints'
+grep -q 'project has a pending retry' "$work/dry-run-retry/output.log" || fail 'dry run did not identify pending retry'
+grep -q 'compose down --timeout 3 --remove-orphans' "$work/dry-run-retry/output.log" || fail 'dry run did not preview down options'
+grep -q 'compose up -d --no-deps --timeout 10 --scale app=1 app' "$work/dry-run-retry/output.log" || fail 'dry run did not preserve pending scale and options'
+if grep -Eq $'\t(compose .* (pull|down|up)( |$)|pull |image prune)' "$CW_TEST_DOCKER_LOG"; then fail 'pending dry run changed Docker state'; fi
+run_watch "$work/dry-run-retry" || fail 'retry after dry run failed'
+[[ "$(up_count)" == 1 ]] || fail 'dry run consumed the pending retry'
+printf 'PASS: dry run preserves pending retries and previews options\n'
+
+new_fixture dry-run-images
+export CW_TEST_IMAGE_MISMATCH_ID=container-id-1
+: > "$CW_TEST_DOCKER_LOG"
+bash "$script" --dry-run --check-images --ignore-project other --target "$work/dry-run-images/target" </dev/null > "$work/dry-run-images/output.log" 2>&1 || fail 'image mismatch dry run failed'
+grep -q 'image mismatch would trigger a redeployment in quiet mode or a confirmation prompt otherwise' "$work/dry-run-images/output.log" || fail 'dry run did not explain image mismatch behavior'
+grep -q 'compose up -d --no-deps --scale app=1 app' "$work/dry-run-images/output.log" || fail 'dry run did not preview image mismatch redeployment'
+unset CW_TEST_IMAGE_MISMATCH_ID
+export CW_TEST_EXPECTED_IMAGE=example:latest
+bash "$script" --dry-run --check-images --ignore-project other --target "$work/dry-run-images/target" </dev/null > "$work/dry-run-images/output.log" 2>&1 || fail 'image drift dry run failed'
+grep -q 'remote drift cannot be determined without pulling' "$work/dry-run-images/output.log" || fail 'dry run did not explain unknown image drift'
+if grep -Eq $'\t(compose .* (pull|down|up)( |$)|pull |image prune)' "$CW_TEST_DOCKER_LOG"; then fail 'image dry run changed Docker state'; fi
+unset CW_TEST_EXPECTED_IMAGE
+printf 'PASS: dry run previews image mismatches without pulling or prompting\n'
+
 new_fixture depth
 mkdir -p "$work/depth/author/nested/deep"
 printf 'name: rootproject\nservices:\n  app:\n    image: example:one\n' > "$work/depth/author/compose.yml"

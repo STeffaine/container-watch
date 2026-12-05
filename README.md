@@ -8,6 +8,7 @@ A utility script for automatically updating and managing multiple Docker Compose
 - ✅ Opt in to updates when explicitly declared shared Git paths change.
 - ✅ Only selects services that are already running for updates.
 - ✅ `--force-all` option to recreate running services in all non-ignored projects.
+- ✅ `--dry-run` option to preview planned actions without changing deployment state.
 - ✅ `--check-images` option to inspect every running replica for image mismatches and redeploy a project when requested.
 - ✅ Git-integrated diff checking with per-project deployment checkpoints.
 - ✅ Color-coded logs for easy readability.
@@ -58,6 +59,7 @@ projects from these checks. Project exclusions also apply to updates.
 ## Options
 
 - `--force-all`: Recreate running services in all non-ignored Compose projects, even if unchanged. This may cause downtime.
+- `--dry-run`, `-n`: Preview actions without fetching, pulling, deploying, pruning, or changing deployment checkpoints. See Dry Run below.
 - `--force-reset`: Automatically reset a clean checkout to its upstream only when their histories have diverged; local commits are removed from the branch. See Git Synchronization below.
 - `--quiet`: Avoid container-watch prompts, automatically redeploy on an image mismatch, and disable Git terminal credential prompts; logs and command output are still printed.
 - `--force-run`: Bypass the container-watch lock.
@@ -76,6 +78,26 @@ projects from these checks. Project exclusions also apply to updates.
 The target must be an existing directory inside a Git worktree with a configured
 upstream. Relative target paths resolve from the invocation directory. Quote
 paths containing spaces; use `./` for a relative path beginning with `-`.
+
+## Dry Run
+
+Use `./container-watch.sh --dry-run` to preview project updates and selected
+services, replica counts, Compose options, image-name mismatches, and requested
+pruning. It reads existing checkpoints and pending retries but does not create
+or change deployment state, Git references or worktree files, or Docker images
+and containers. It does not prompt, acquire the lock, or perform health checks.
+An image mismatch shows the potential redeployment; a normal interactive run
+would still ask for confirmation, while `--quiet` would redeploy automatically.
+
+The preview uses the current checkout and locally cached upstream reference.
+It does not fetch, so it cannot detect newer remote commits or predict project
+changes, Compose configuration, or failures after synchronization. On a first
+run without a saved baseline, the current commit is the baseline. Image-ID
+drift requires a pull and therefore cannot be determined in dry-run mode.
+Compose configuration and running containers are still inspected, and their
+inspection errors are reported. External changes can make the preview stale,
+especially because it does not take the normal lock. A successful dry run is
+not a guarantee that the subsequent real run will succeed.
 
 ## Locking
 

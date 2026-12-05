@@ -76,6 +76,22 @@ head_commit() {
   git -C "$fixture/target" rev-parse HEAD
 }
 
+new_fixture dry-run-divergence
+local_change
+remote_change
+git -C "$fixture/target" fetch --quiet origin
+before="$(head_commit)"
+upstream_before="$(git -C "$fixture/target" rev-parse '@{u}')"
+status_before="$(git -C "$fixture/target" status --porcelain)"
+run_watch --dry-run --force-reset </dev/null || fail 'divergent dry run failed'
+[[ "$(head_commit)" == "$before" ]] || fail 'divergent dry run reset HEAD'
+[[ "$(git -C "$fixture/target" rev-parse '@{u}')" == "$upstream_before" ]] || fail 'divergent dry run changed upstream'
+[[ "$(git -C "$fixture/target" status --porcelain)" == "$status_before" ]] || fail 'divergent dry run changed worktree'
+[[ ! -e "$fixture/target/.git/container-watch" ]] || fail 'divergent dry run created state'
+grep -q 'would discard 1 local commit' "$work/output.log" || fail 'dry run did not report divergent commit loss'
+grep -q 'project actions use the current checkout' "$work/output.log" || fail 'dry run did not explain current checkout limitation'
+printf 'PASS: dry run reports divergence without reset or prompting\n'
+
 new_fixture non-origin
 git -C "$fixture/target" remote rename origin upstream
 git -C "$fixture/target" remote add origin "$fixture/missing.git"
