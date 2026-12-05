@@ -24,6 +24,9 @@ if [[ "${CW_TEST_FAIL_GIT_COMMAND:-}" == "${1:-}" ]]; then
   printf 'Injected git %s failure\n' "$1" >&2
   exit 42
 fi
+if [[ "${1:-}" == clone && -n "${CW_TEST_GIT_CLONE_LOG:-}" ]]; then
+  printf 'git clone %s\n' "$*" >> "$CW_TEST_GIT_CLONE_LOG"
+fi
 if [[ "${1:-}" == pull && -n "${CW_TEST_ADVANCE_REMOTE:-}" ]]; then
   "$CW_REAL_GIT" -C "$CW_TEST_ADVANCE_REMOTE" push --quiet || exit 1
 fi
@@ -77,6 +80,13 @@ run_watch() {
 head_commit() {
   git -C "$fixture/target" rev-parse HEAD
 }
+
+new_fixture default-no-self-update
+export CW_TEST_GIT_CLONE_LOG="$work/self-update-clones.log"
+run_watch --quiet || fail 'default run failed'
+[[ ! -s "$CW_TEST_GIT_CLONE_LOG" ]] || fail 'default run attempted to clone for self-update'
+unset CW_TEST_GIT_CLONE_LOG
+printf 'PASS: self-update is disabled by default\n'
 
 new_fixture dry-run-divergence
 local_change
