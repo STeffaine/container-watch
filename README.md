@@ -53,7 +53,7 @@ any other answer leaves it unchanged. `--quiet` keeps the existing
 noninteractive behavior and redeploys on a detected mismatch. Image-ID checks
 pull only moving `latest` tags by default; `--check-all-image-ids` opts other
 tags in. `--ignore-images` and `--ignore-project` exclude matching images or
-projects from these checks.
+projects from these checks. Project exclusions also apply to updates.
 
 ## Options
 
@@ -64,7 +64,7 @@ projects from these checks.
 - `--target DIR`: Operate in the specified directory (default: current directory).
 - `--check-images`: Check for image mismatches between running containers and `docker-compose.yml`.
 - `--ignore-images IMG...`: Skip checks for the listed image references.
-- `--ignore-project PROJ...`: Skip checks for the listed Compose project directory names.
+- `--ignore-project PROJ...`: Skip updates and checks for target-relative project paths or unambiguous directory names.
 - `--check-all-image-ids`: With `--check-images`, pull and compare image IDs for all tags (not only moving tags like `latest`).
 - `--health-timeout N`: Maximum seconds to wait for selected replicas to become ready (default: `60`; `0` checks once).
 - `--health-interval N`: Seconds between readiness checks (default: `2`; must be positive).
@@ -76,6 +76,38 @@ projects from these checks.
 - Docker
 - Git
 - Bash
+- `jq` and `flock`
+
+## Project Identity
+
+Logs and exclusions identify a project by its directory relative to `--target`,
+such as `team/project` or `team space/project`. The target directory itself is
+`.`. Quote paths containing spaces. A leading `./` is optional for paths:
+
+```bash
+./container-watch.sh --depth 2 --ignore-project 'team space/project' ./project
+```
+
+For compatibility, a bare directory name such as `project` selects a project
+only when that basename is unique among discovered projects. An ambiguous bare
+name fails the run and lists the matching paths; use `./project` to select a
+project directly under the target when its name is duplicated. Unmatched
+exclusions have no effect. Discovery depth determines which projects are
+considered, and paths containing newlines are not supported.
+
+These path identities are separate from Docker Compose project names, which
+Compose derives from `name:`, environment, and directory names. Before any
+container inspection, deployment, image pull, or pruning, container-watch asks
+Compose to resolve every discovered configuration, including ignored projects.
+It fails if two resolve to the same Compose name, if the name differs between
+inspection and deployment working directories, or if resolution fails. Assign
+distinct Compose names and avoid a shared `COMPOSE_PROJECT_NAME` when managing
+multiple projects. This validation runs after Git synchronization and may fail
+on an invalid ignored project. It does not discover projects outside the target
+or detect other containers already using the same Compose name; operators must
+ensure Compose names are unique across the Docker daemon. Container-watch does
+not rename projects or migrate existing containers. Avoid concurrent changes to
+Compose configuration or environment while it runs.
 
 ## Compose File Selection
 
@@ -240,7 +272,7 @@ test-double checks with:
 bash check.sh
 ```
 
-This check requires Bash, ShellCheck, and Git. It does not require Docker or
+This check requires Bash, ShellCheck, Git, and `jq`. It does not require Docker or
 pull images.
 
 To also exercise an isolated real Compose project with two replicas, run:
@@ -261,7 +293,9 @@ Compose cleanup. It also injects discovery, running-state, container-inspection,
 and image-pull failures and verifies that changed projects remain eligible for
 retry. Shared-path test doubles cover additions, modifications, deletions,
 literal names, subdirectory targets, invalid declarations, and independent
-project retries. The local check passed syntax validation, ShellCheck, direct
+project retries. Identity tests cover nested paths, duplicate names, spaces,
+ambiguous exclusions, root projects, and Compose name collisions. The local
+check passed syntax validation, ShellCheck, direct
 execution, `test-update.sh`, and `test-git.sh`. The real Compose integration
 also passed shared-file detection, scaled-replica image checks, stopped-service
 preservation, unhealthy detection, and recovery using the already-local

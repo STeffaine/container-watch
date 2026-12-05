@@ -61,13 +61,35 @@ if [[ "$1" != compose ]]; then
 fi
 
 shift
+compose_files=()
 while [[ "${1:-}" == -f ]]; do
+  compose_files+=("$2")
   shift 2
 done
 
 case "${1:-}" in
   config)
-    if [[ "${2:-}" == --services ]]; then
+    if [[ "${2:-}" == --format && "${3:-}" == json ]]; then
+      if [[ -n "${CW_TEST_CONTEXT_COMPOSE_NAME:-}" && "$PWD" == */project ]]; then
+        jq -n --arg name "$CW_TEST_CONTEXT_COMPOSE_NAME" '{name: $name}'
+        exit 0
+      fi
+      compose_name="${COMPOSE_PROJECT_NAME:-}"
+      if [[ -z "$compose_name" ]]; then
+        for compose_file in "${compose_files[@]}"; do
+          configured_name="$(awk '/^name: / { print $2 }' "$compose_file")"
+          [[ -z "$configured_name" ]] || compose_name="$configured_name"
+        done
+      fi
+      if [[ -z "$compose_name" ]]; then
+        compose_dir="${compose_files[0]%/*}"
+        compose_name="${compose_dir##*/}"
+        [[ "$compose_name" != . ]] || compose_name="${PWD##*/}"
+        compose_name="${compose_name,,}"
+        compose_name="${compose_name//[^a-z0-9_-]/}"
+      fi
+      jq -n --arg name "$compose_name" '{name: $name}'
+    elif [[ "${2:-}" == --services ]]; then
       printf '%s\n' "${CW_TEST_CONFIG_SERVICES:-app}"
     else
       printf 'services:\n  app:\n    image: %s\n' "${CW_TEST_EXPECTED_IMAGE:-example:one}"

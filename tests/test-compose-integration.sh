@@ -132,3 +132,13 @@ for container_id in "${container_ids[@]}"; do
   [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")" == recovered ]] || fail 'pending deployment did not recover all replicas'
 done
 printf 'PASS: real Compose unhealthy deployment and recovery\n'
+
+mkdir -p "$work/target/collision/project"
+printf 'name: %s\nservices:\n  app:\n    image: busybox:latest\n    command: sleep 3600\n' "$CW_TEST_PROJECT_NAME" > "$work/target/collision/project/compose.yml"
+before_collision="$(real_compose ps -q app | xargs)"
+if bash "$script" --quiet --force-run --force-all --depth 2 --target "$work/target" --ignore-project ./project > "$work/output.log" 2>&1; then
+  fail 'real Compose project-name collision returned success'
+fi
+grep -q "Docker Compose project name '$CW_TEST_PROJECT_NAME' collides" "$work/output.log" || fail 'real Compose project-name collision was not reported'
+[[ "$(real_compose ps -q app | xargs)" == "$before_collision" ]] || fail 'Compose collision modified the existing replicas'
+printf 'PASS: real Compose name collision leaves replicas untouched\n'

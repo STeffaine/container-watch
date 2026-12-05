@@ -27,6 +27,8 @@ CHECK_ALL_IMAGE_IDS=false
 
 IGNORE_IMAGES=()
 IGNORE_PROJECTS=()
+IGNORED_PROJECT_PATHS=()
+COMPOSE_FILES=()
 PENDING_CHECKPOINTS=()
 
 show_help() {
@@ -48,7 +50,7 @@ Options:
   -v, --version : Shows script version and exits
   --force-reset : Reset a clean checkout to its upstream when branches have diverged (discards local commits)
   --ignore-images IMG... : Specifies images to ignore during consistency checks (can be repeated)
-  --ignore-project PROJ... : Specifies project names to ignore during consistency checks (can be repeated)
+  --ignore-project PROJ... : Ignore target-relative project paths or unique directory names (can be repeated)
   -h, --help : Shows this help message
 EOF
 }
@@ -70,7 +72,7 @@ log_success() {
 }
 
 check_dependencies() {
-  local deps=("git" "docker" "flock")
+  local deps=("git" "docker" "flock" "jq")
 
   for dep in "${deps[@]}"; do
     if ! command -v "$dep" >/dev/null 2>&1; then
@@ -513,6 +515,62 @@ run_compose() {
   docker compose "${compose_args[@]}" "$@"
 }
 
+project_identity() {
+  local directory="${1%/*}"
+  printf '%s\n' "${directory#./}"
+}
+
+resolve_project_exclusions() {
+  local exclusion compose_file identity basename_match
+  local -a matches=()
+  for exclusion in "${IGNORE_PROJECTS[@]}"; do
+    matches=()
+    for compose_file in "${COMPOSE_FILES[@]}"; do
+      identity="$(project_identity "$compose_file")"
+      if [[ "$exclusion" == ./* || "$exclusion" == */* || "$exclusion" == . ]]; then
+        [[ "${exclusion#./}" == "$identity" ]] && matches+=("$identity")
+      else
+        basename_match="${identity##*/}"
+        [[ "$exclusion" == "$basename_match" ]] && matches+=("$identity")
+      fi
+    done
+    if (( ${#matches[@]} > 1 )); then
+      log_error "Ambiguous project exclusion '$exclusion'; use a target-relative path:" >&2
+      printf '  ./%q\n' "${matches[@]}" >&2
+      return 1
+    fi
+    if (( ${#matches[@]} == 1 )); then
+      IGNORED_PROJECT_PATHS+=("${matches[0]}")
+    fi
+  done
+}
+
+validate_compose_project_names() {
+  local compose_file identity compose_name deployment_name compose_path
+  local -A identities_by_name=()
+  for compose_file in "${COMPOSE_FILES[@]}"; do
+    identity="$(project_identity "$compose_file")"
+    compose_path="$TARGET_DIR/${compose_file#./}"
+    if ! compose_name="$(run_compose "$compose_file" config --format json | jq -er '.name | select(type == "string" and length > 0)')"; then
+      log_error "Unable to resolve Docker Compose project name for $identity" >&2
+      return 1
+    fi
+    if ! deployment_name="$(cd "${compose_file%/*}" && run_compose "$compose_path" config --format json | jq -er '.name | select(type == "string" and length > 0)')"; then
+      log_error "Unable to resolve deployment Compose project name for $identity" >&2
+      return 1
+    fi
+    if [[ "$compose_name" != "$deployment_name" ]]; then
+      log_error "Docker Compose project name for $identity differs between inspection ($compose_name) and deployment ($deployment_name)" >&2
+      return 1
+    fi
+    if [[ -n "${identities_by_name[$compose_name]:-}" ]]; then
+      log_error "Docker Compose project name '$compose_name' collides for ${identities_by_name[$compose_name]} and $identity; assign unique Compose names" >&2
+      return 1
+    fi
+    identities_by_name["$compose_name"]="$identity"
+  done
+}
+
 write_checkpoint() {
   local destination="$1"
   local commit="$2"
@@ -810,27 +868,15 @@ check_images() {
     log_info "Image ID drift checks enabled for all image tags"
   fi
 
-  local -a compose_files=()
-  local project_list
-  if ! project_list="$(discover_projects)"; then
-    return 1
-  fi
-  if [[ -n "$project_list" ]]; then
-    mapfile -t compose_files <<< "$project_list"
-  fi
-
   local compose_file
-  for compose_file in "${compose_files[@]}"; do
+  for compose_file in "${COMPOSE_FILES[@]}"; do
     [[ -z "$compose_file" ]] && continue
-    local dir
-    dir="$(dirname "$compose_file")"
-
     local project_name
-    project_name="$(basename "$dir")"
+    project_name="$(project_identity "$compose_file")"
 
     log_info "Inspecting compose file: $compose_file (project: $project_name)"
 
-    if array_contains "$project_name" "${IGNORE_PROJECTS[@]}"; then
+    if array_contains "$project_name" "${IGNORED_PROJECT_PATHS[@]}"; then
       log_info "Skipping project $project_name (ignored)"
       continue
     fi
@@ -910,7 +956,7 @@ check_images() {
       done
 
       if [[ ${#mismatched_ids[@]} -gt 0 ]]; then
-        echo -e "${RED}[MISMATCH]${NC} $svc"
+        echo -e "${RED}[MISMATCH]${NC} $project_name/$svc"
         echo "expected: $expected"
         for actual in "${mismatched_ids[@]}"; do
           echo "replica:  ${actual%%:*}"
@@ -949,7 +995,7 @@ check_images() {
         log_info "Pulled image ID:  $latest_image_id"
 
         if [[ ${#drifted_ids[@]} -gt 0 ]]; then
-          echo -e "${YELLOW}[LATEST]${NC} $svc is not using the latest image digest"
+          echo -e "${YELLOW}[LATEST]${NC} $project_name/$svc is not using the latest image digest"
           for actual in "${drifted_ids[@]}"; do
             echo "replica:    ${actual%%:*}"
             echo "current id: ${actual#*:}"
@@ -972,32 +1018,22 @@ check_images() {
 main_update_flow() {
   local updated_any=false
   local current_commit
-  local project_list
   local repo_prefix
-  local -a compose_files=()
   current_commit="$(git rev-parse --verify HEAD)"
   repo_prefix="$(git rev-parse --show-prefix)"
 
-  if ! project_list="$(discover_projects)"; then
-    return 1
-  fi
-  if [[ -n "$project_list" ]]; then
-    mapfile -t compose_files <<< "$project_list"
-  fi
-
-  report_removed_projects "$project_list"
-
   local compose_file
-  for compose_file in "${compose_files[@]}"; do
+  for compose_file in "${COMPOSE_FILES[@]}"; do
     [[ -z "$compose_file" ]] && continue
     register_project_path "$compose_file"
     local dir
     dir="$(dirname "$compose_file")"
 
     local project_name
-    project_name="$(basename "$dir")"
+    project_name="$(project_identity "$compose_file")"
 
-    if array_contains "$project_name" "${IGNORE_PROJECTS[@]}"; then
+    if array_contains "$project_name" "${IGNORED_PROJECT_PATHS[@]}"; then
+      log_info "Skipping project $project_name (ignored)"
       continue
     fi
 
@@ -1106,6 +1142,14 @@ acquire_lock
 log_info "container-watch.sh v$SCRIPT_VERSION"
 setup_deployment_state
 sync_git
+
+project_list="$(discover_projects)"
+if [[ -n "$project_list" ]]; then
+  mapfile -t COMPOSE_FILES <<< "$project_list"
+fi
+resolve_project_exclusions
+validate_compose_project_names
+report_removed_projects "$project_list"
 
 main_update_flow
 

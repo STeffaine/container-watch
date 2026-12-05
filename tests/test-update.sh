@@ -295,6 +295,84 @@ other_up_count="$(grep -Ec $'/other\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" ||
 printf 'PASS: nested changes and independent project retries\n'
 
 : > "$CW_TEST_DOCKER_LOG"
+new_fixture identities
+mkdir -p "$work/identities/author/team space/project" "$work/identities/author/nested/project"
+printf 'name: rootproject\nservices:\n  app:\n    image: example:one\n' > "$work/identities/author/project/compose.yml"
+printf 'name: spaceproject\nservices:\n  app:\n    image: example:one\n' > "$work/identities/author/team space/project/compose.yml"
+printf 'name: nestedproject\nservices:\n  app:\n    image: example:one\n' > "$work/identities/author/nested/project/compose.yml"
+git -C "$work/identities/author" add .
+git -C "$work/identities/author" commit --quiet -m 'add nested projects'
+git -C "$work/identities/author" push --quiet
+identity_watch() {
+  bash "$script" --quiet --force-run --force-all --depth 2 --health-timeout 0 --target "$work/identities/target" "$@" > "$work/identities/output.log" 2>&1
+}
+if identity_watch --ignore-project project; then
+  fail 'ambiguous basename exclusion returned success'
+fi
+grep -q "Ambiguous project exclusion 'project'" "$work/identities/output.log" || fail 'ambiguous basename was not explained'
+grep -Fq './team\ space/project' "$work/identities/output.log" || fail 'ambiguous space-containing path was not identified'
+if grep -Eq $'\tcompose .* (ps|pull|up|down) ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'ambiguous exclusion performed a container operation'
+fi
+: > "$CW_TEST_DOCKER_LOG"
+identity_watch --check-images --ignore-project ./project 'team space/project' other || fail 'explicit or unique exclusions failed'
+grep -Fq 'Skipping project project (ignored)' "$work/identities/output.log" || fail 'explicit root-level exclusion was not applied'
+grep -Fq 'Skipping project team space/project (ignored)' "$work/identities/output.log" || fail 'space-containing exclusion was not applied'
+grep -Fq 'Skipping project other (ignored)' "$work/identities/output.log" || fail 'unique legacy exclusion was not applied'
+grep -Fq 'Updating project: nested/project' "$work/identities/output.log" || fail 'unexcluded nested project was not updated'
+grep -Fq 'Checking service: nested/project/app' "$work/identities/output.log" || fail 'image check did not use the nested identity'
+[[ "$(up_count)" == 1 ]] || fail 'exclusions did not isolate the selected project'
+: > "$CW_TEST_DOCKER_LOG"
+identity_watch --ignore-project nested/project ./other || fail 'nested path exclusion failed'
+grep -Fq 'Updating project: project' "$work/identities/output.log" || fail 'root-level project was not updated'
+grep -Fq 'Updating project: team space/project' "$work/identities/output.log" || fail 'space-containing project was not updated'
+[[ "$(up_count)" == 2 ]] || fail 'nested path exclusion did not isolate projects'
+printf 'PASS: unique identities and explicit or ambiguous exclusions\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture compose-name-collision
+mkdir -p "$work/compose-name-collision/author/nested/project"
+cp "$work/compose-name-collision/author/project/compose.yml" "$work/compose-name-collision/author/nested/project/compose.yml"
+git -C "$work/compose-name-collision/author" add .
+git -C "$work/compose-name-collision/author" commit --quiet -m 'add colliding Compose project'
+git -C "$work/compose-name-collision/author" push --quiet
+if bash "$script" --quiet --force-run --force-all --depth 2 --target "$work/compose-name-collision/target" --ignore-project ./project > "$work/compose-name-collision/output.log" 2>&1; then
+  fail 'colliding Compose names returned success'
+fi
+grep -q "Docker Compose project name 'project' collides" "$work/compose-name-collision/output.log" || fail 'Compose collision was not explained'
+grep -q 'nested/project' "$work/compose-name-collision/output.log" || fail 'Compose collision did not identify both paths'
+if grep -Eq $'\tcompose .* (ps|pull|up|down) |\tpull ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'Compose name collision performed a container operation or pull'
+fi
+printf 'PASS: Compose project name collision fails before container operations\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture context-name-collision
+export CW_TEST_CONTEXT_COMPOSE_NAME=different
+if run_watch "$work/context-name-collision"; then
+  fail 'context-dependent Compose name returned success'
+fi
+unset CW_TEST_CONTEXT_COMPOSE_NAME
+grep -q 'differs between inspection' "$work/context-name-collision/output.log" || fail 'context-dependent Compose name was not explained'
+if grep -Eq $'\tcompose .* (ps|pull|up|down) |\tpull ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'context-dependent Compose name performed a container operation or pull'
+fi
+printf 'PASS: context-dependent Compose names fail before container operations\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture target-root
+printf 'name: targetroot\nservices:\n  app:\n    image: example:one\n' > "$work/target-root/author/compose.yml"
+git -C "$work/target-root/author" add .
+git -C "$work/target-root/author" commit --quiet -m 'add target root project'
+git -C "$work/target-root/author" push --quiet
+if ! bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/target-root/target" --ignore-project . other > "$work/target-root/output.log" 2>&1; then
+  fail 'target-root project exclusion failed'
+fi
+grep -Fq 'Skipping project . (ignored)' "$work/target-root/output.log" || fail 'target-root project was not excluded by dot'
+[[ "$(up_count)" == 1 ]] || fail 'target-root exclusion did not isolate the remaining project'
+printf 'PASS: target-root project identity and exclusion\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 for compose_name in compose.yml compose.yaml docker-compose.yml docker-compose.yaml; do
   fixture_name="filename-${compose_name//./-}"
   new_fixture "$fixture_name"
