@@ -78,12 +78,47 @@ push_change "$work/normal"
 run_watch "$work/normal" || fail 'normal update returned an error'
 [[ "$(up_count)" == 1 ]] || fail 'pushed project change did not deploy exactly once'
 grep -Eq $'\tcompose (.* )?up .* app($| )' "$CW_TEST_DOCKER_LOG" || fail 'update did not select the previously running service'
+if grep -Eq $'\tcompose (.* )?up .* --force-recreate($| )' "$CW_TEST_DOCKER_LOG"; then
+  fail 'normal update unexpectedly forced recreation'
+fi
 if grep -Eq $'\tcompose (.* )?up .* stopped($| )' "$CW_TEST_DOCKER_LOG"; then
   fail 'update selected a stopped service'
 fi
 run_watch "$work/normal" || fail 'unchanged rerun returned an error'
 [[ "$(up_count)" == 1 ]] || fail 'unchanged rerun redeployed the project'
 printf 'PASS: pushed change and unchanged rerun\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture force-recreate
+export CW_TEST_REPLICAS=2
+bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/force-recreate/target/project" > "$work/force-recreate/output.log" 2>&1 || fail 'force-all returned an error'
+grep -Eq $'\tcompose (.* )?up .* --force-recreate .*--scale app=2 app($| )' "$CW_TEST_DOCKER_LOG" || fail 'force-all did not force recreation of the selected replicas'
+if grep -Eq $'\tcompose (.* )?up .* stopped($| )' "$CW_TEST_DOCKER_LOG"; then
+  fail 'force-all selected a stopped service'
+fi
+: > "$CW_TEST_DOCKER_LOG"
+printf 'CW_COMPOSE_UP_OPTIONS=--no-recreate\n' > "$work/force-recreate/target/project/.env"
+if bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/force-recreate/target/project" > "$work/force-recreate/output.log" 2>&1; then
+  fail 'force-all accepted conflicting no-recreate option'
+fi
+grep -q 'Cannot combine --force-all with --no-recreate' "$work/force-recreate/output.log" || fail 'conflicting option was not reported'
+if grep -Eq $'\tcompose (.* )?(pull|up|down) ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'conflicting force-all option triggered a deployment operation'
+fi
+export CW_TEST_REPLICAS=1
+printf 'PASS: force-all recreates only running replicas\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture force-retry
+touch "$CW_TEST_FAIL_UP_FILE"
+if bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/force-retry/target/project" > "$work/force-retry/output.log" 2>&1; then
+  fail 'failed force-all deployment returned success'
+fi
+rm "$CW_TEST_FAIL_UP_FILE"
+: > "$CW_TEST_DOCKER_LOG"
+run_watch "$work/force-retry" "$work/force-retry/target/project" || fail 'force-all retry returned an error'
+grep -Eq $'\tcompose (.* )?up .* --force-recreate ' "$CW_TEST_DOCKER_LOG" || fail 'force-all retry did not retain recreation intent'
+printf 'PASS: force-all retry retains recreation intent\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture removed-service

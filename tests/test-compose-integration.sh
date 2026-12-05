@@ -86,6 +86,18 @@ for container_id in "${container_ids[@]}"; do
 done
 printf 'PASS: real Compose scaled replica image check\n'
 
+original_container_ids="$(real_compose ps -q app | sort)"
+bash "$script" --quiet --force-run --force-all --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1 || fail 'force-all failed'
+mapfile -t forced_container_ids < <(real_compose ps -q app)
+[[ ${#forced_container_ids[@]} -eq 2 ]] || fail 'force-all did not preserve two replicas'
+for container_id in "${forced_container_ids[@]}"; do
+  if grep -Fxq "$container_id" <<< "$original_container_ids"; then
+    fail 'force-all left an original replica running'
+  fi
+done
+[[ "$(real_compose ps --status running --services)" == app ]] || fail 'force-all started a stopped service'
+printf 'PASS: real Compose force-all recreates running replicas\n'
+
 printf 'changed\n' > "$work/author/shared settings"
 commit_change 'update shared settings'
 run_watch || fail 'shared file update failed'

@@ -39,7 +39,7 @@ Usage:
 Options:
   -q, --quiet : Run without container-watch prompts; disable Git terminal credential prompts
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
-  -a, --force-all : Forces redeployment of all running projects regardless of changes
+  -a, --force-all : Recreates running services in all non-ignored projects, regardless of changes
   -d, --depth N : Sets how many directory levels deep to search for compose files (default: 1)
   --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
   --health-interval N : Seconds between readiness checks (default: 2)
@@ -790,6 +790,7 @@ redeploy_project() {
   local compose_file="$1"
   local project_name="$2"
   local pending_file="${3:-}"
+  local force_recreate="$FORCE_ALL"
 
   local compose_dir
   compose_dir="$(dirname "$compose_file")"
@@ -820,6 +821,10 @@ redeploy_project() {
   if [[ -n "$pending_file" && -f "$pending_file" ]]; then
     while IFS= read -r pending_entry; do
       [[ -z "$pending_entry" ]] && continue
+      if [[ "$pending_entry" == '!force-recreate' ]]; then
+        force_recreate=true
+        continue
+      fi
       if [[ "$pending_entry" == *=* ]]; then
         service="${pending_entry%%=*}"
         service_count="${pending_entry#*=}"
@@ -843,9 +848,14 @@ redeploy_project() {
     done < "$pending_file"
     local temporary
     temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
-    for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
-      printf '%s=%s\n' "${running_services[$service_index]}" "${service_expectations[$((service_index * 2 + 1))]}"
-    done > "$temporary"
+    {
+      if [[ "$force_recreate" == true ]]; then
+        printf '%s\n' '!force-recreate'
+      fi
+      for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
+        printf '%s=%s\n' "${running_services[$service_index]}" "${service_expectations[$((service_index * 2 + 1))]}"
+      done
+    } > "$temporary"
     mv "$temporary" "$pending_file"
   else
     services="$(run_compose "$compose_path" ps --services --status running)"
@@ -876,9 +886,14 @@ redeploy_project() {
     if [[ -n "$pending_file" && ${#running_services[@]} -gt 0 ]]; then
       local temporary
       temporary="$(mktemp "$STATE_DIR/.pending.XXXXXX")"
-      for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
-        printf '%s=%s\n' "${running_services[$service_index]}" "${service_expectations[$((service_index * 2 + 1))]}"
-      done > "$temporary"
+      {
+        if [[ "$force_recreate" == true ]]; then
+          printf '%s\n' '!force-recreate'
+        fi
+        for (( service_index=0; service_index<${#running_services[@]}; service_index++ )); do
+          printf '%s=%s\n' "${running_services[$service_index]}" "${service_expectations[$((service_index * 2 + 1))]}"
+        done
+      } > "$temporary"
       mv "$temporary" "$pending_file"
     fi
   fi
@@ -893,6 +908,18 @@ redeploy_project() {
   fi
 
   load_project_env_options "$compose_dir" || return 1
+
+  local -a recreation_options=()
+  if [[ "$force_recreate" == true ]]; then
+    local option
+    for option in "${COMPOSE_UP_OPTIONS[@]}"; do
+      if [[ "$option" == --no-recreate || "$option" == --no-recreate=* ]]; then
+        log_error "Cannot combine --force-all with --no-recreate for project $project_name"
+        return 1
+      fi
+    done
+    recreation_options+=(--force-recreate)
+  fi
 
   log_info "Updating project: $project_name"
 
@@ -909,7 +936,7 @@ redeploy_project() {
     fi
 
     run_compose "$compose_path" up -d --no-deps \
-      "${COMPOSE_UP_OPTIONS[@]}" "${replica_scales[@]}" "${running_services[@]}"
+      "${COMPOSE_UP_OPTIONS[@]}" "${recreation_options[@]}" "${replica_scales[@]}" "${running_services[@]}"
 
     if ! verify_health "$compose_path" "${service_expectations[@]}"; then
       log_error "Health verification failed"

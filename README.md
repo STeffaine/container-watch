@@ -7,7 +7,7 @@ A utility script for automatically updating and managing multiple Docker Compose
 - ✅ Auto-update running projects when files under their directories change.
 - ✅ Opt in to updates when explicitly declared shared Git paths change.
 - ✅ Only selects services that are already running for updates.
-- ✅ `--force-all` option to force an update of all currently running projects.
+- ✅ `--force-all` option to recreate running services in all non-ignored projects.
 - ✅ `--check-images` option to inspect every running replica for image mismatches and redeploy a project when requested.
 - ✅ Git-integrated diff checking with per-project deployment checkpoints.
 - ✅ Color-coded logs for easy readability.
@@ -57,7 +57,7 @@ projects from these checks. Project exclusions also apply to updates.
 
 ## Options
 
-- `--force-all`: Force a full redeploy of all docker-compose projects that are currently running.
+- `--force-all`: Recreate running services in all non-ignored Compose projects, even if unchanged. This may cause downtime.
 - `--force-reset`: Automatically reset a clean checkout to its upstream only when their histories have diverged; local commits are removed from the branch. See Git Synchronization below.
 - `--quiet`: Avoid container-watch prompts and disable Git terminal credential prompts; informational output is still printed.
 - `--force-run`: Bypass the container-watch lock.
@@ -201,9 +201,12 @@ Removing this state resets the baseline on the next run.
 
 Only services running when the deployment begins are selected; dependencies
 and stopped or newly added services are not started automatically. `--force-all`
-forces an update attempt but does not force recreation of unchanged containers.
-The selected services' pre-update replica counts are passed to Compose and
-preserved when a failed deployment is retried.
+passes `--force-recreate` to Compose for the selected services, even when their
+configuration has not changed. This can cause downtime. It cannot be combined
+with the per-project `CW_COMPOSE_UP_OPTIONS` option `--no-recreate`. The selected
+services' pre-update replica counts and any forced recreation request are
+preserved when a failed deployment is retried, even without `--force-all` on
+the retry.
 
 If a selected service is removed while an update is pending, the retry checks
 the current Compose service list, skips the removed service, and continues
