@@ -499,7 +499,7 @@ push_change "$work/polling"
 touch "$CW_TEST_STARTING_ONCE_FILE"
 export CW_TEST_HEALTH_TIMEOUT=5
 run_watch "$work/polling" || fail 'service did not recover from starting during readiness polling'
-[[ "$(grep -c -- 'ps --all -q app' "$CW_TEST_DOCKER_LOG")" -ge 2 ]] || fail 'readiness verification did not poll again after starting'
+[[ "$(grep -c -- 'ps --status running -q app' "$CW_TEST_DOCKER_LOG")" -ge 2 ]] || fail 'readiness verification did not poll again after starting'
 unset CW_TEST_HEALTH_TIMEOUT
 printf 'PASS: readiness polling before timeout\n'
 

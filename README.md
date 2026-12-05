@@ -291,9 +291,9 @@ configuration, so use syntax it accepts as well. These options are passed to
 Compose without validating whether Compose supports them; avoid options that
 conflict with container-watch's service selection or scale settings.
 
-After updating, the script polls all Compose containers for each selected
-service, including stopped containers, until the expected replica count is
-present and every replica is running. Containers without health checks are
+After updating, the script polls the running Compose containers for each selected
+service until the expected replica count is present and every replica is ready.
+Containers without health checks are
 ready when running; containers with health checks must report healthy. Starting,
 unhealthy, exited, missing, or uninspectable replicas keep the deployment
 pending and eventually fail after `--health-timeout`. Polling uses

@@ -786,7 +786,7 @@ verify_health() {
       service="${services[$service_index]}"
       expected_count="${expected_counts[$service_index]}"
 
-      if ! container_ids="$(run_compose "$compose_file" ps --all -q "$service")"; then
+      if ! container_ids="$(run_compose "$compose_file" ps --status running -q "$service")"; then
         ready=false
         reason="Unable to list containers for service $service"
         continue
