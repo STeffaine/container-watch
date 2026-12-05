@@ -23,6 +23,10 @@ PRUNE_IMAGES=false
 QUIET=false
 CHECK_ALL_IMAGE_IDS=false
 DRY_RUN=false
+SELF_UPDATE=false
+SELF_UPDATE_REPO="${CONTAINER_WATCH_REPO:-https://github.com/steffaine/container-watch.git}"
+SELF_UPDATE_REF=""
+ORIGINAL_ARGS=("$@")
 
 
 IGNORE_IMAGES=()
@@ -49,6 +53,9 @@ Options:
   -p, --prune-images : Prune dangling images across the Docker daemon after successful update and image checks
   -t, --target DIR : Specifies the target directory to operate in (defaults to current directory)
   -v, --version : Shows script version and exits
+  --self-update : Replace this script with the upstream copy when its content differs (disabled by default)
+  --self-update-repo URL : Git repository to update from (default: $SELF_UPDATE_REPO; or set CONTAINER_WATCH_REPO)
+  --self-update-ref REF : Branch or tag to update from (default: the repository's default branch)
   --force-reset : Reset a clean checkout to its upstream when branches have diverged (discards local commits)
   --ignore-images IMG... : Specifies images to ignore during consistency checks (can be repeated)
   --ignore-project PROJ... : Ignore target-relative project paths or unique directory names (can be repeated)
@@ -200,6 +207,31 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
 
+    --self-update)
+      SELF_UPDATE=true
+      shift
+      ;;
+
+    --self-update-repo)
+      shift
+      if [[ $# -eq 0 || -z "$1" || "$1" =~ ^- ]]; then
+        log_error "Missing repository for --self-update-repo"
+        exit 1
+      fi
+      SELF_UPDATE_REPO="$1"
+      shift
+      ;;
+
+    --self-update-ref)
+      shift
+      if [[ $# -eq 0 || -z "$1" || "$1" =~ ^- ]]; then
+        log_error "Missing ref for --self-update-ref"
+        exit 1
+      fi
+      SELF_UPDATE_REF="$1"
+      shift
+      ;;
+
     -h|--help)
       show_help
       exit 0
@@ -229,6 +261,59 @@ acquire_lock() {
     log_error "Another instance is already running"
     exit 1
   fi
+}
+
+# Compares the git blob hash of this script with upstream's; replaces and re-execs on difference.
+self_update() {
+  local script_path tmp_dir upstream_file local_hash upstream_hash new_file prompt
+  local -a clone_args=(--quiet --depth 1)
+
+  [[ "$SELF_UPDATE" == true ]] || return 0
+  if [[ "${CW_SELF_UPDATED:-}" == 1 ]]; then
+    return 0
+  fi
+  script_path="$(readlink -f "${BASH_SOURCE[0]}")"
+  if [[ "$DRY_RUN" == true ]]; then
+    log_info "Dry run: would check $SELF_UPDATE_REPO for a newer $(basename "$script_path")"
+    return 0
+  fi
+  [[ -n "$SELF_UPDATE_REF" ]] && clone_args+=(--branch "$SELF_UPDATE_REF")
+  prompt="${GIT_TERMINAL_PROMPT:-1}"
+  [[ "$QUIET" == true ]] && prompt=0
+  tmp_dir="$(mktemp -d)" || { log_warn "Self-update skipped: cannot create temp directory"; return 0; }
+
+  if ! GIT_TERMINAL_PROMPT="$prompt" git clone "${clone_args[@]}" -- "$SELF_UPDATE_REPO" "$tmp_dir" 2>/dev/null; then
+    log_warn "Self-update skipped: cannot clone $SELF_UPDATE_REPO"
+    rm -rf "$tmp_dir"
+    return 0
+  fi
+  upstream_file="$tmp_dir/container-watch.sh"
+  if [[ ! -f "$upstream_file" ]] || ! bash -n "$upstream_file" 2>/dev/null; then
+    log_warn "Self-update skipped: upstream container-watch.sh is missing or invalid"
+    rm -rf "$tmp_dir"
+    return 0
+  fi
+  local_hash="$(git hash-object -- "$script_path")"
+  upstream_hash="$(git hash-object -- "$upstream_file")"
+  if [[ "$local_hash" == "$upstream_hash" ]]; then
+    log_info "Script is up to date (${local_hash:0:12})"
+    rm -rf "$tmp_dir"
+    return 0
+  fi
+
+  log_info "Updating script ${local_hash:0:12} -> ${upstream_hash:0:12}"
+  new_file="$(mktemp "$(dirname "$script_path")/.container-watch.XXXXXX")" &&
+    cp -- "$upstream_file" "$new_file" &&
+    chmod --reference="$script_path" "$new_file" &&
+    mv -f -- "$new_file" "$script_path" || {
+      log_warn "Self-update failed: cannot write $script_path"
+      [[ -n "${new_file:-}" ]] && rm -f "$new_file"
+      rm -rf "$tmp_dir"
+      return 0
+    }
+  rm -rf "$tmp_dir"
+  export CW_SELF_UPDATED=1
+  exec bash "$script_path" "${ORIGINAL_ARGS[@]}"
 }
 
 sync_git() {
@@ -1337,6 +1422,7 @@ TARGET_DIR="$(pwd)"
 LOCK_FILE="$TARGET_DIR/container-watch.lock"
 
 check_dependencies
+self_update
 if [[ "$DRY_RUN" == true ]]; then
   log_warn "Dry run: no lock acquired; concurrent changes can make this preview inaccurate"
 else

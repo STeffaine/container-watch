@@ -72,6 +72,9 @@ projects from these checks. Project exclusions also apply to updates.
 - `--health-timeout N`: Maximum seconds to wait for selected replicas to become ready (default: `60`; `0` checks once).
 - `--health-interval N`: Seconds between readiness checks (default: `2`; must be positive).
 - `--depth N`: Search project directories up to `N` levels below the target (default: `1`); `0` searches only the target itself. Accepts decimal integers from `0` through `2147483646`, including leading zeroes.
+- `--self-update`: Disabled by default. Shallow-clones the upstream repository, compares the Git blob hash of its `container-watch.sh` with the running script, and if they differ replaces the script and re-runs it with the same arguments. No version number is needed; local edits to the script are overwritten. Failures only warn. Dry runs only report.
+- `--self-update-repo URL`: Repository to update from (default: `https://github.com/steffaine/container-watch.git`, or `CONTAINER_WATCH_REPO`).
+- `--self-update-ref REF`: Branch or tag to update from (default: the repository's default branch).
 - `--version`: Print the current script version and exit.
 - `--help`: Print the available options and exit.
 
