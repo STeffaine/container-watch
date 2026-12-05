@@ -80,7 +80,7 @@ dry_upstream="$(git -C "$work/dry-run-first/target" rev-parse '@{u}')"
 : > "$CW_TEST_DOCKER_LOG"
 bash "$script" -n --force-all --prune-images --target "$work/dry-run-first/target" > "$work/dry-run-first/output.log" 2>&1 || fail 'first dry run failed'
 [[ ! -e "$work/dry-run-first/target/.git/container-watch" ]] || fail 'dry run created deployment state'
-[[ ! -e "$work/dry-run-first/target/container-watch.lock" ]] || fail 'dry run created a lock file'
+[[ ! -e "$work/dry-run-first/target/.container-watch.lock" ]] || fail 'dry run created a lock file'
 [[ "$(git -C "$work/dry-run-first/target" rev-parse HEAD)" == "$dry_head" ]] || fail 'dry run changed HEAD'
 [[ "$(git -C "$work/dry-run-first/target" rev-parse '@{u}')" == "$dry_upstream" ]] || fail 'dry run fetched upstream'
 grep -q 'cached upstream .* may be stale\|cached upstream .* matches HEAD; it may be stale' "$work/dry-run-first/output.log" || fail 'dry run did not explain stale upstream'

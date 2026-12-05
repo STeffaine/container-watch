@@ -8,6 +8,16 @@ Automatically update running Docker Compose projects when their Git-tracked file
 - Docker with the Compose plugin
 - A Git worktree with a configured upstream
 
+## Installation
+
+Download the latest script from the `main` branch and make it executable:
+
+```bash
+curl -fL -o container-watch.sh https://raw.githubusercontent.com/steffaine/container-watch/main/container-watch.sh && chmod +x container-watch.sh
+```
+
+This overwrites any existing `container-watch.sh` in the current directory.
+
 ## Usage
 
 Run from the target directory, with permission to access Docker and the Git repository:
@@ -106,13 +116,13 @@ Shared changes select a project for its normal update; they do not explicitly bu
 
 `--dry-run` previews updates, image-name mismatches, and requested pruning using the current checkout and locally cached upstream reference. It does not fetch, pull images, prompt, acquire the lock, or perform health checks. It cannot detect newer remote commits or image-ID drift, and a successful preview does not guarantee a successful run.
 
-Normal runs take a nonblocking exclusive lock on `container-watch.lock` in the target directory. Runs with the same target cannot overlap; different targets have separate locks. Do not delete or replace the lock file during a run. The lock is advisory and does not protect against external Git or Docker changes. The target must be writable and protected from untrusted lock-file replacement. `--force-run` bypasses the lock and should be used only when operations are independently coordinated.
+Normal runs take a nonblocking exclusive lock on the target directory itself, so no lock file is created or left behind. Runs with the same target cannot overlap; different targets have separate locks. Do not rename or replace the target directory during a run. The lock is advisory and does not protect against external Git or Docker changes. `--force-run` bypasses the lock and should be used only when operations are independently coordinated.
 
 ## Git Synchronization
 
 The script fetches the configured upstream and normally fast-forwards to it. Local-only commits are retained; fetch failures, pull failures, and unrelated histories stop the run without a reset.
 
-When local and upstream histories diverge, the script reports the local commits that would be removed and asks before resetting. `--force-reset` skips the prompt; `--quiet` alone fails instead. A reset requires a clean worktree, including untracked and ignored files, except for an empty regular lock file. The lock must not be tracked, and assume-unchanged or skip-worktree entries also block reset. Back up local work first: no backup or `git clean` is performed, and submodule worktrees are not recursively reset.
+When local and upstream histories diverge, the script reports the local commits that would be removed and asks before resetting. `--force-reset` skips the prompt; `--quiet` alone fails instead. A reset requires a clean worktree, including untracked and ignored files; assume-unchanged or skip-worktree entries also block reset. Back up local work first: no backup or `git clean` is performed, and submodule worktrees are not recursively reset.
 
 Avoid concurrent Git changes. Quiet mode disables Git terminal credential prompts; configure SSH and credential helpers separately for unattended runs.
 
