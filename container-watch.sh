@@ -302,15 +302,15 @@ self_update() {
   fi
 
   log_info "Updating script ${local_hash:0:12} -> ${upstream_hash:0:12}"
-  new_file="$(mktemp "$(dirname "$script_path")/.container-watch.XXXXXX")" &&
-    cp -- "$upstream_file" "$new_file" &&
-    chmod --reference="$script_path" "$new_file" &&
-    mv -f -- "$new_file" "$script_path" || {
-      log_warn "Self-update failed: cannot write $script_path"
-      [[ -n "${new_file:-}" ]] && rm -f "$new_file"
-      rm -rf "$tmp_dir"
-      return 0
-    }
+  if ! new_file="$(mktemp "$(dirname "$script_path")/.container-watch.XXXXXX")" ||
+    ! cp -- "$upstream_file" "$new_file" ||
+    ! chmod --reference="$script_path" "$new_file" ||
+    ! mv -f -- "$new_file" "$script_path"; then
+    log_warn "Self-update failed: cannot write $script_path"
+    [[ -n "${new_file:-}" ]] && rm -f "$new_file"
+    rm -rf "$tmp_dir"
+    return 0
+  fi
   rm -rf "$tmp_dir"
   export CW_SELF_UPDATED=1
   exec bash "$script_path" "${ORIGINAL_ARGS[@]}"
