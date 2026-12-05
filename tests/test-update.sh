@@ -4,9 +4,8 @@ set -euo pipefail
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-script="$work/container-watch.sh"
-[[ "$(grep -c '^LOCK_FILE="/tmp/container-watch.lock"$' "$test_dir/../container-watch.sh")" == 1 ]]
-sed "s|^LOCK_FILE=\"/tmp/container-watch.lock\"$|LOCK_FILE=\"$work/lock\"|" "$test_dir/../container-watch.sh" > "$script"
+script="$test_dir/../container-watch.sh"
+cd "$work"
 CW_TEST_REAL_FIND="$(command -v find)"
 export CW_TEST_REAL_FIND
 export PATH="$test_dir/bin:$PATH"
@@ -81,7 +80,7 @@ dry_upstream="$(git -C "$work/dry-run-first/target" rev-parse '@{u}')"
 : > "$CW_TEST_DOCKER_LOG"
 bash "$script" -n --force-all --prune-images --target "$work/dry-run-first/target" > "$work/dry-run-first/output.log" 2>&1 || fail 'first dry run failed'
 [[ ! -e "$work/dry-run-first/target/.git/container-watch" ]] || fail 'dry run created deployment state'
-[[ ! -e "$work/lock" ]] || fail 'dry run created a lock file'
+[[ ! -e "$work/container-watch.lock" ]] || fail 'dry run created a lock file'
 [[ "$(git -C "$work/dry-run-first/target" rev-parse HEAD)" == "$dry_head" ]] || fail 'dry run changed HEAD'
 [[ "$(git -C "$work/dry-run-first/target" rev-parse '@{u}')" == "$dry_upstream" ]] || fail 'dry run fetched upstream'
 grep -q 'cached upstream .* may be stale\|cached upstream .* matches HEAD; it may be stale' "$work/dry-run-first/output.log" || fail 'dry run did not explain stale upstream'

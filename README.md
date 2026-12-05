@@ -101,11 +101,13 @@ not a guarantee that the subsequent real run will succeed.
 
 ## Locking
 
-Normal runs take a nonblocking exclusive `flock` on `/tmp/container-watch.lock`
-before synchronizing Git or changing deployment state. The lock is global to
-all targets sharing that filesystem path, not per repository or project. A
-concurrent normal run fails rather than waiting. The lock is released when the
-run and any processes inheriting its lock descriptor exit, including after an
+Normal runs take a nonblocking exclusive `flock` on `container-watch.lock` in
+the working directory from which the script was invoked, before synchronizing
+Git or changing deployment state. This directory is independent of `--target`.
+Runs invoked from the same directory share the lock even with different targets;
+runs invoked from different directories do not, even with the same target. A
+concurrent normal run using the same lock fails rather than waiting. The lock
+is released when the run and any processes inheriting its lock descriptor exit, including after an
 error. The file remains in place and must not be deleted or replaced while a
 run is active: a replacement can be locked independently, allowing overlap.
 
@@ -115,7 +117,7 @@ conflicting Git operations, deployments, or checkpoint writes. Use it only when
 those operations are independently coordinated. The lock is advisory: other
 tools, other filesystem namespaces, and processes not using this same lock are
 not protected. In particular it cannot prevent external changes to Git or
-Docker. The shared `/tmp` path must be writable and protected from untrusted
+Docker. The invocation directory must be writable and protected from untrusted
 replacement; ownership or permissions can prevent other users from opening it,
 and the script does not authenticate the lock file or its symlink target.
 
@@ -326,6 +328,9 @@ It asks for confirmation unless `--force-reset` is supplied; `--quiet` without
 Git to report no staged, unstaged, untracked, or ignored files anywhere in the
 worktree, and rejects assume-unchanged or skip-worktree index entries. This is
 deliberately conservative: even an unrelated ignored `.env` blocks a reset.
+The untracked or ignored lock file also blocks a reset if the invocation
+directory is inside the target worktree. Invoke the script from outside that worktree with `--target`
+when a reset is needed; do not remove an active lock file.
 Back up or otherwise preserve local work before clearing it. The reset does not
 run `git clean` and does not recursively reset submodule worktrees. Local commits
 may be recoverable from the reflog, but should be backed up before authorizing a

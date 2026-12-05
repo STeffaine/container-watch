@@ -4,9 +4,8 @@ set -euo pipefail
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-script="$work/container-watch.sh"
-[[ "$(grep -c '^LOCK_FILE="/tmp/container-watch.lock"$' "$test_dir/../container-watch.sh")" == 1 ]]
-sed "s|^LOCK_FILE=\"/tmp/container-watch.lock\"$|LOCK_FILE=\"$work/lock\"|" "$test_dir/../container-watch.sh" > "$script"
+script="$test_dir/../container-watch.sh"
+cd "$work"
 export HOME="$work/home"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
@@ -138,6 +137,17 @@ run_watch --quiet --force-reset || fail 'authorized divergence reset failed'
 [[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'reset did not select upstream commit'
 [[ ! -e "$fixture/target/local-file" ]] || fail 'reset did not remove local committed file'
 printf 'PASS: divergence authorization and reset\n'
+
+new_fixture checkout-lock
+local_change
+remote_change
+before="$(head_commit)"
+if (cd "$fixture/target" && bash "$script" --quiet --force-reset) > "$work/output.log" 2>&1; then
+  fail 'reset with a lock in the checkout succeeded'
+fi
+[[ "$(head_commit)" == "$before" ]] || fail 'reset with a lock in the checkout changed HEAD'
+grep -q 'Worktree contains' "$work/output.log" || fail 'checkout lock was not reported as a worktree change'
+printf 'PASS: checkout lock blocks a conservative reset\n'
 
 new_fixture interactive
 local_change

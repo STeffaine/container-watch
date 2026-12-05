@@ -11,9 +11,8 @@ if ! "$CW_TEST_REAL_DOCKER" image inspect busybox:latest >/dev/null 2>&1; then
 fi
 
 work="$(mktemp -d)"
-script="$work/container-watch.sh"
-[[ "$(grep -c '^LOCK_FILE="/tmp/container-watch.lock"$' "$test_dir/../container-watch.sh")" == 1 ]]
-sed "s|^LOCK_FILE=\"/tmp/container-watch.lock\"$|LOCK_FILE=\"$work/lock\"|" "$test_dir/../container-watch.sh" > "$script"
+script="$test_dir/../container-watch.sh"
+cd "$work"
 unset COMPOSE_PROJECT_NAME
 export CW_TEST_PROJECT_NAME="containerwatchtest${BASHPID}${RANDOM}"
 export PATH="$test_dir/integration-bin:$PATH"
