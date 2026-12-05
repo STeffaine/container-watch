@@ -59,17 +59,23 @@ projects from these checks. Project exclusions also apply to updates.
 
 - `--force-all`: Recreate running services in all non-ignored Compose projects, even if unchanged. This may cause downtime.
 - `--force-reset`: Automatically reset a clean checkout to its upstream only when their histories have diverged; local commits are removed from the branch. See Git Synchronization below.
-- `--quiet`: Avoid container-watch prompts and disable Git terminal credential prompts; informational output is still printed.
+- `--quiet`: Avoid container-watch prompts, automatically redeploy on an image mismatch, and disable Git terminal credential prompts; logs and command output are still printed.
 - `--force-run`: Bypass the container-watch lock.
 - `--target DIR`: Operate in the specified directory (default: current directory).
 - `--check-images`: Check for image mismatches between running containers and `docker-compose.yml`.
 - `--ignore-images IMG...`: Skip checks for the listed image references.
 - `--ignore-project PROJ...`: Skip updates and checks for target-relative project paths or unambiguous directory names.
 - `--check-all-image-ids`: With `--check-images`, pull and compare image IDs for all tags (not only moving tags like `latest`).
+- `--prune-images`: After successful updates and requested image checks, run `docker image prune -f` to remove dangling images across the Docker daemon, including on no-change runs. This is not limited to `--target`.
 - `--health-timeout N`: Maximum seconds to wait for selected replicas to become ready (default: `60`; `0` checks once).
 - `--health-interval N`: Seconds between readiness checks (default: `2`; must be positive).
-- `--depth N`: Set how many directory levels deep to search for compose files (default: `1`).
+- `--depth N`: Search project directories up to `N` levels below the target (default: `1`); `0` searches only the target itself. Accepts decimal integers from `0` through `2147483646`, including leading zeroes.
 - `--version`: Print the current script version and exit.
+- `--help`: Print the available options and exit.
+
+The target must be an existing directory inside a Git worktree with a configured
+upstream. Relative target paths resolve from the invocation directory. Quote
+paths containing spaces; use `./` for a relative path beginning with `-`.
 
 ## Locking
 
@@ -321,8 +327,10 @@ test-double checks with:
 bash check.sh
 ```
 
-This check requires Bash, ShellCheck, Git, and `jq`. It does not require Docker or
-pull images.
+This check requires Bash, ShellCheck, Git, and `jq`. It uses Docker test doubles,
+does not require Docker, and does not pull or prune real images. The option tests
+cover depth boundaries and invalid values, target selection, quiet output and
+redeployment, and pruning success, failure, ordering, and checkpoint retry.
 
 To also exercise an isolated real Compose project with two replicas, run:
 
@@ -344,11 +352,13 @@ retry. Shared-path test doubles cover additions, modifications, deletions,
 literal names, subdirectory targets, invalid declarations, and independent
 project retries. Identity tests cover nested paths, duplicate names, spaces,
 ambiguous exclusions, root projects, and Compose name collisions. The local
-check passed syntax validation, ShellCheck, direct
-execution, `test-update.sh`, and `test-git.sh`. The real Compose integration
+check passed syntax validation, ShellCheck, direct execution, and the lock,
+update, and Git suites after the depth, target, quiet, and prune tests were
+added. The real Compose integration
 also passed shared-file detection, scaled-replica image checks, stopped-service
 preservation, unhealthy detection, and recovery using the already-local
-`busybox:latest` image; no image was pulled.
+`busybox:latest` image; no image was pulled or pruned. Actual daemon pruning
+and registry pulls remain untested.
 
 ## Limitations
 

@@ -20,6 +20,7 @@ export CW_TEST_FAIL_PS_FILE="$work/fail-ps"
 export CW_TEST_FAIL_PS_COUNT_FILE="$work/fail-ps-count"
 export CW_TEST_FAIL_IMAGE_INSPECT_FILE="$work/fail-image-inspect"
 export CW_TEST_FAIL_PULL_FILE="$work/fail-pull"
+export CW_TEST_FAIL_PRUNE_FILE="$work/fail-prune"
 export CW_TEST_REPLICAS=1
 export CW_TEST_STARTING_ONCE_FILE="$work/starting-once"
 export GIT_CONFIG_NOSYSTEM=1
@@ -73,6 +74,90 @@ up_count() {
   grep -Ec $'\tcompose (.* )?up (-d|--no-deps)' "$CW_TEST_DOCKER_LOG" || true
 }
 
+new_fixture depth
+mkdir -p "$work/depth/author/nested/deep"
+printf 'name: rootproject\nservices:\n  app:\n    image: example:one\n' > "$work/depth/author/compose.yml"
+printf 'services:\n  app:\n    image: example:one\n' > "$work/depth/author/nested/deep/compose.yml"
+git -C "$work/depth/author" add .
+git -C "$work/depth/author" commit --quiet -m 'add depth fixtures'
+git -C "$work/depth/author" push --quiet
+for depth_case in 0:1 1:3 2:4 08:4 000:1 2147483646:4; do
+  depth_value="${depth_case%:*}"
+  expected_count="${depth_case#*:}"
+  : > "$CW_TEST_DOCKER_LOG"
+  bash "$script" --quiet --force-run --force-all --health-timeout 0 --depth "$depth_value" --target "$work/depth/target" > "$work/depth/output.log" 2>&1 || fail "depth $depth_value failed"
+  [[ "$(up_count)" == "$expected_count" ]] || fail "depth $depth_value selected the wrong projects"
+done
+for depth_value in '' abc 1.5 -1 2147483647 999999999999999999999999999999; do
+  : > "$CW_TEST_DOCKER_LOG"
+  if bash "$script" --depth "$depth_value" --target "$work/depth/target" > "$work/depth/output.log" 2>&1; then
+    fail "invalid depth '$depth_value' succeeded"
+  fi
+  grep -q 'depth\|Depth' "$work/depth/output.log" || fail "invalid depth '$depth_value' was not reported"
+  [[ ! -s "$CW_TEST_DOCKER_LOG" ]] || fail "invalid depth '$depth_value' invoked Docker"
+done
+if bash "$script" --depth > "$work/depth/output.log" 2>&1; then fail 'missing depth succeeded'; fi
+if bash "$script" --depth --quiet > "$work/depth/output.log" 2>&1; then fail 'depth consumed another option'; fi
+printf 'PASS: depth boundaries and decimal input\n'
+: > "$CW_TEST_DOCKER_LOG"
+
+new_fixture 'target space'
+(
+  cd "$work"
+  bash "$script" --quiet --force-run --force-all --health-timeout 0 --target 'target space/target/project' > 'target space/output.log' 2>&1
+) || fail 'relative target containing spaces failed'
+[[ "$(up_count)" == 1 ]] || fail 'relative subdirectory target selected the wrong projects'
+grep -q 'Updating project: \.' "$work/target space/output.log" || fail 'target-root project identity was not logged'
+for invalid_target in '' "$work/missing-target" "$work/target space/target/project/compose.yml"; do
+  : > "$CW_TEST_DOCKER_LOG"
+  if bash "$script" --target "$invalid_target" > "$work/target space/output.log" 2>&1; then
+    fail "invalid target '$invalid_target' succeeded"
+  fi
+  grep -q 'Target directory does not exist' "$work/target space/output.log" || fail 'invalid target was not reported'
+  [[ ! -s "$CW_TEST_DOCKER_LOG" ]] || fail 'invalid target invoked Docker'
+done
+if bash "$script" --target > "$work/target space/output.log" 2>&1; then fail 'missing target succeeded'; fi
+if bash "$script" --target --quiet > "$work/target space/output.log" 2>&1; then fail 'target consumed another option'; fi
+printf 'PASS: relative target and invalid targets\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture prune-blocked
+push_change "$work/prune-blocked"
+touch "$CW_TEST_FAIL_UP_FILE"
+if bash "$script" --quiet --force-run --health-timeout 0 --prune-images --target "$work/prune-blocked/target" > "$work/prune-blocked/output.log" 2>&1; then
+  fail 'failed deployment with pruning returned success'
+fi
+rm "$CW_TEST_FAIL_UP_FILE"
+if grep -q $'\timage prune' "$CW_TEST_DOCKER_LOG"; then fail 'pruning ran after a deployment failure'; fi
+grep -q 'Updating project' "$work/prune-blocked/output.log" || fail 'quiet mode suppressed update logs'
+printf 'PASS: failed deployment blocks pruning\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+new_fixture prune
+run_watch "$work/prune" || fail 'initial prune fixture run failed'
+if grep -q $'\timage prune' "$CW_TEST_DOCKER_LOG"; then fail 'pruning ran without the option'; fi
+push_change "$work/prune"
+: > "$CW_TEST_DOCKER_LOG"
+touch "$CW_TEST_FAIL_PRUNE_FILE"
+if bash "$script" --quiet --force-run --health-timeout 0 --prune-images --target "$work/prune/target" > "$work/prune/output.log" 2>&1; then
+  fail 'failed image prune returned success'
+fi
+grep -q 'Failed to prune dangling images' "$work/prune/output.log" || fail 'prune failure was not reported'
+[[ "$(up_count)" == 1 ]] || fail 'prune failure fixture did not deploy before pruning'
+[[ "$(grep -c $'\timage prune -f$' "$CW_TEST_DOCKER_LOG")" == 1 ]] || fail 'prune did not invoke the expected Docker command'
+awk '/\tcompose .* up / { deployed = 1 } /\timage prune -f$/ { if (!deployed) exit 1; found = 1 } END { if (!found) exit 1 }' "$CW_TEST_DOCKER_LOG" || fail 'pruning ran before deployment'
+rm "$CW_TEST_FAIL_PRUNE_FILE"
+run_watch "$work/prune" || fail 'prune failure retry failed'
+[[ "$(up_count)" == 2 ]] || fail 'prune failure advanced the deployment checkpoint'
+: > "$CW_TEST_DOCKER_LOG"
+bash "$script" --quiet --force-run --health-timeout 0 -p --target "$work/prune/target" > "$work/prune/output.log" 2>&1 || fail 'prune on an unchanged run failed'
+[[ "$(up_count)" == 0 ]] || fail 'unchanged prune run deployed a project'
+[[ "$(grep -c $'\timage prune -f$' "$CW_TEST_DOCKER_LOG")" == 1 ]] || fail 'unchanged run did not prune exactly once'
+grep -q 'Pruning dangling images' "$work/prune/output.log" || fail 'quiet mode suppressed informational output'
+grep -q 'Completed successfully' "$work/prune/output.log" || fail 'quiet mode suppressed success output'
+printf 'PASS: opt-in pruning and failure retry through Docker double\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 new_fixture normal
 push_change "$work/normal"
 run_watch "$work/normal" || fail 'normal update returned an error'
@@ -652,6 +737,7 @@ export CW_TEST_DRIFT_CURRENT_ID=image-old
 new_fixture image-drift
 run_image_check "$work/image-drift" '' --quiet || fail 'quiet image-ID drift check returned an error'
 [[ "$(up_count)" == 1 ]] || fail 'quiet image-ID drift did not redeploy exactly once'
+if grep -q 'Redeploy project .*\[y/N\]' "$work/image-drift/image-check.log"; then fail 'quiet mode displayed a redeployment prompt'; fi
 image_pull_count="$(grep -c $'\tpull example:latest' "$CW_TEST_DOCKER_LOG" || true)"
 [[ "$image_pull_count" == 1 ]] || fail 'image-ID drift did not perform exactly one allowed tag pull'
 grep -q 'inspect --format {{.Image}} container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first replica image ID was not inspected'

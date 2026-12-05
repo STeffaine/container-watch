@@ -60,6 +60,11 @@ if [[ "$1" == pull ]]; then
   exit 0
 fi
 
+if [[ "$1" == image && $# -eq 3 && "$2" == prune && "$3" == -f ]]; then
+  [[ ! -e "${CW_TEST_FAIL_PRUNE_FILE:-/nonexistent}" ]]
+  exit
+fi
+
 if [[ "$1" != compose ]]; then
   exit 1
 fi

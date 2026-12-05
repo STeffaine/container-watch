@@ -37,15 +37,15 @@ Usage:
   ./container-watch.sh [options]
 
 Options:
-  -q, --quiet : Run without container-watch prompts; disable Git terminal credential prompts
+  -q, --quiet : Disable container-watch prompts and Git terminal credential prompts; auto-redeploy image mismatches (logs remain enabled)
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
   -a, --force-all : Recreates running services in all non-ignored projects, regardless of changes
-  -d, --depth N : Sets how many directory levels deep to search for compose files (default: 1)
+  -d, --depth N : Search project directories up to N levels below target (0-2147483646; default: 1)
   --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
   --health-interval N : Seconds between readiness checks (default: 2)
   -i, --check-images : Checks all running containers against their expected images and redeploys if mismatches are found
   --check-all-image-ids : While checking images, pull and compare image IDs for all tags (not only latest)
-  -p, --prune-images : Prunes dangling images after updates
+  -p, --prune-images : Prune dangling images across the Docker daemon after successful update and image checks
   -t, --target DIR : Specifies the target directory to operate in (defaults to current directory)
   -v, --version : Shows script version and exits
   --force-reset : Reset a clean checkout to its upstream when branches have diverged (discards local commits)
@@ -117,6 +117,14 @@ while [[ $# -gt 0 ]]; do
       fi
 
       COMPOSE_SEARCH_DEPTH="$1"
+      while [[ ${#COMPOSE_SEARCH_DEPTH} -gt 1 && "$COMPOSE_SEARCH_DEPTH" == 0* ]]; do
+        COMPOSE_SEARCH_DEPTH="${COMPOSE_SEARCH_DEPTH#0}"
+      done
+      if [[ ${#COMPOSE_SEARCH_DEPTH} -gt 10 ]] ||
+        { [[ ${#COMPOSE_SEARCH_DEPTH} -eq 10 ]] && [[ "$COMPOSE_SEARCH_DEPTH" -gt 2147483646 ]]; }; then
+        log_error "Depth must not exceed 2147483646"
+        exit 1
+      fi
       shift
       ;;
 
@@ -1231,7 +1239,10 @@ commit_checkpoints() {
 
 prune_images() {
   log_info "Pruning dangling images"
-  docker image prune -f
+  if ! docker image prune -f; then
+    log_error "Failed to prune dangling images"
+    return 1
+  fi
 }
 
 if [[ ! -d "$TARGET_DIR" ]]; then
