@@ -153,7 +153,7 @@ case "${1:-}" in
           exit 0
         fi
       fi
-      count="${CW_TEST_REPLICAS:-1}"
+      count="${CW_TEST_RUNNING_REPLICAS:-${CW_TEST_REPLICAS:-1}}"
       for (( replica=1; replica<=count; replica++ )); do
         printf 'container-id-%s\n' "$replica"
       done

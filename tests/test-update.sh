@@ -484,11 +484,11 @@ if run_watch "$work/replicas"; then
 fi
 unset CW_TEST_FAIL_INSPECT_ID
 
-export CW_TEST_ALL_CONTAINER_COUNT=1
+export CW_TEST_RUNNING_REPLICAS=1
 if run_watch "$work/replicas"; then
   fail 'missing expected replica returned success'
 fi
-unset CW_TEST_ALL_CONTAINER_COUNT
+unset CW_TEST_RUNNING_REPLICAS
 run_watch "$work/replicas" || fail 'healthy scaled replica retry returned an error'
 export CW_TEST_REPLICAS=1
 printf 'PASS: all scaled replicas and readiness states\n'
