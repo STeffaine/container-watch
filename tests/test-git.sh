@@ -2,9 +2,11 @@
 set -euo pipefail
 
 test_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-script="$test_dir/../container-watch.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+script="$work/container-watch.sh"
+[[ "$(grep -c '^LOCK_FILE="/tmp/container-watch.lock"$' "$test_dir/../container-watch.sh")" == 1 ]]
+sed "s|^LOCK_FILE=\"/tmp/container-watch.lock\"$|LOCK_FILE=\"$work/lock\"|" "$test_dir/../container-watch.sh" > "$script"
 export HOME="$work/home"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null

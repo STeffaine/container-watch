@@ -204,7 +204,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 acquire_lock() {
-  exec 200>"$LOCK_FILE"
+  exec 200>>"$LOCK_FILE"
 
   if [[ "$FORCE_RUN" == true ]]; then
     log_warn "Bypassing lock"

@@ -71,6 +71,26 @@ projects from these checks. Project exclusions also apply to updates.
 - `--depth N`: Set how many directory levels deep to search for compose files (default: `1`).
 - `--version`: Print the current script version and exit.
 
+## Locking
+
+Normal runs take a nonblocking exclusive `flock` on `/tmp/container-watch.lock`
+before synchronizing Git or changing deployment state. The lock is global to
+all targets sharing that filesystem path, not per repository or project. A
+concurrent normal run fails rather than waiting. The lock is released when the
+run and any processes inheriting its lock descriptor exit, including after an
+error. The file remains in place and must not be deleted or replaced while a
+run is active: a replacement can be locked independently, allowing overlap.
+
+`--force-run` opens the same file but does not acquire a lock, even when no
+other run is active. It can overlap both normal and other forced runs, causing
+conflicting Git operations, deployments, or checkpoint writes. Use it only when
+those operations are independently coordinated. The lock is advisory: other
+tools, other filesystem namespaces, and processes not using this same lock are
+not protected. In particular it cannot prevent external changes to Git or
+Docker. The shared `/tmp` path must be writable and protected from untrusted
+replacement; ownership or permissions can prevent other users from opening it,
+and the script does not authenticate the lock file or its symlink target.
+
 ## Requirements
 
 - Docker
