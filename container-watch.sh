@@ -495,8 +495,8 @@ get_expected_service_image() {
 
 # Logs, per running container of each service, the image it runs vs. what the compose file specifies.
 log_service_images() {
-  local stage="$1" compose_file="$2"
-  shift 2
+  local stage="$1" project="$2" compose_file="$3"
+  shift 3
   local service expected container_id running_ref running_id
 
   for service in "$@"; do
@@ -505,22 +505,22 @@ log_service_images() {
       [[ -n "$container_id" ]] || continue
       running_ref="$(docker inspect --format '{{.Config.Image}}' "$container_id" 2>/dev/null || true)"
       running_id="$(docker inspect --format '{{.Image}}' "$container_id" 2>/dev/null || true)"
-      log_info "[$stage] $service ($container_id): container image is ${running_ref:-unknown} (${running_id:-unknown}); compose file specifies ${expected:-<no image>}"
+      log_info "[$stage] $project/$service ($container_id): container image is ${running_ref:-unknown} (${running_id:-unknown}); compose file specifies ${expected:-<no image>}"
     done < <(run_compose "$compose_file" ps --status running -q "$service" 2>/dev/null || true)
   done
 }
 
 # Logs the local image ID of each service's compose-specified image after a pull.
 log_pulled_images() {
-  local compose_file="$1"
-  shift
+  local project="$1" compose_file="$2"
+  shift 2
   local service expected pulled_id
 
   for service in "$@"; do
     expected="$(get_expected_service_image "$compose_file" "$service" || true)"
     [[ -n "$expected" ]] || continue
     pulled_id="$(docker inspect --format '{{.Id}}' "$expected" 2>/dev/null || true)"
-    log_info "[pulled] $service: pulled image $expected (${pulled_id:-unknown})"
+    log_info "[pulled] $project/$service: pulled image $expected (${pulled_id:-unknown})"
   done
 }
 
@@ -1127,14 +1127,14 @@ redeploy_project() {
   (
     cd "$compose_dir"
 
-    log_service_images before "$compose_path" "${running_services[@]}"
+    log_service_images before "$project_name" "$compose_path" "${running_services[@]}"
 
     if ! run_compose "$compose_path" pull "${running_services[@]}"; then
       log_error "Image pull failed"
       exit 1
     fi
 
-    log_pulled_images "$compose_path" "${running_services[@]}"
+    log_pulled_images "$project_name" "$compose_path" "${running_services[@]}"
 
     if [[ ${#COMPOSE_DOWN_OPTIONS[@]} -gt 0 ]]; then
       run_compose "$compose_path" down "${COMPOSE_DOWN_OPTIONS[@]}"
@@ -1148,7 +1148,7 @@ redeploy_project() {
       exit 1
     fi
 
-    log_service_images verified "$compose_path" "${running_services[@]}"
+    log_service_images verified "$project_name" "$compose_path" "${running_services[@]}"
   )
 
   log_success "Updated $project_name"
