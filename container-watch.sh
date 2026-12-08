@@ -15,6 +15,7 @@ SCRIPT_VERSION="1.2.1"
 HEALTH_TIMEOUT_SECONDS=60
 HEALTH_POLL_INTERVAL_SECONDS=2
 
+COMMIT_STEP=0
 FORCE_ALL=false
 FORCE_RUN=false
 FORCE_RESET=false
@@ -46,6 +47,7 @@ Options:
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
   -a, --force-all : Recreates running services in all non-ignored projects, regardless of changes
   -n, --dry-run : Preview actions without changing Git, Docker, or deployment state
+  -c, --commit-step N : Pull and deploy N upstream commits at a time, oldest first, instead of jumping to the latest (default: 0 = all at once)
   -d, --depth N : Search project directories up to N levels below target (0-2147483646; default: 1)
   --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
   --health-interval N : Seconds between readiness checks (default: 2)
@@ -139,6 +141,16 @@ while [[ $# -gt 0 ]]; do
         log_error "Depth must not exceed 2147483646"
         exit 1
       fi
+      shift
+      ;;
+
+    -c|--commit-step)
+      shift
+      if [[ $# -eq 0 || ! "$1" =~ ^[0-9]{1,6}$ ]]; then
+        log_error "Commit step must be a non-negative integer (at most 6 digits)"
+        exit 1
+      fi
+      COMMIT_STEP=$((10#$1))
       shift
       ;;
 
@@ -413,7 +425,16 @@ sync_git() {
       return 0
     fi
   fi
-  if ! git pull --ff-only . "$upstream_commit"; then
+  local pull_target="$upstream_commit" pending_commits
+  if [[ "$COMMIT_STEP" -gt 0 ]]; then
+    if ! pending_commits="$(git rev-list --first-parent --reverse "$head_commit..$upstream_commit")"; then
+      log_error "Cannot list commits between HEAD and $upstream"
+      return 1
+    fi
+    pull_target="$(sed -n "${COMMIT_STEP}p" <<< "$pending_commits")"
+    [[ -n "$pull_target" ]] || pull_target="$upstream_commit"
+  fi
+  if ! git pull --ff-only . "$pull_target"; then
     log_error "Failed to pull $upstream; no reset was attempted. Resolve the Git error and retry"
     return 1
   fi
@@ -1492,23 +1513,43 @@ else
 fi
 log_info "container-watch.sh v$SCRIPT_VERSION"
 setup_deployment_state
+
+run_update_cycle() {
+  local project_list
+  COMPOSE_FILES=()
+  IGNORED_PROJECT_PATHS=()
+  SKIPPED_INVALID_PROJECTS=()
+  PENDING_CHECKPOINTS=()
+  project_list="$(discover_projects)"
+  if [[ -n "$project_list" ]]; then
+    mapfile -t COMPOSE_FILES <<< "$project_list"
+  fi
+  resolve_project_exclusions
+  validate_compose_project_names
+  report_removed_projects "$project_list"
+
+  trap 'commit_checkpoints' EXIT
+  main_update_flow
+  trap - EXIT
+}
+
 if [[ "$DRY_RUN" == true ]]; then
   preview_git
+  if [[ "$COMMIT_STEP" -gt 0 ]]; then
+    log_info "Dry run: would pull and deploy $COMMIT_STEP commit(s) at a time"
+  fi
+  run_update_cycle
 else
-  sync_git
+  while true; do
+    sync_git
+    run_update_cycle
+    commit_checkpoints
+    PENDING_CHECKPOINTS=()
+    [[ "$COMMIT_STEP" -gt 0 ]] || break
+    if [[ -z "$(git rev-list -n 1 'HEAD..@{u}')" ]]; then break; fi
+    log_info "Upstream has more commits; continuing at $(git rev-parse --short HEAD)"
+  done
 fi
-
-project_list="$(discover_projects)"
-if [[ -n "$project_list" ]]; then
-  mapfile -t COMPOSE_FILES <<< "$project_list"
-fi
-resolve_project_exclusions
-validate_compose_project_names
-report_removed_projects "$project_list"
-
-trap 'commit_checkpoints' EXIT
-main_update_flow
-trap - EXIT
 
 if [[ "$CHECK_IMAGES" == true ]]; then
   check_images
