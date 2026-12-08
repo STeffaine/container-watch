@@ -545,11 +545,14 @@ git -C "$work/multiple/author" add .
 git -C "$work/multiple/author" commit --quiet -m 'update both projects'
 git -C "$work/multiple/author" push --quiet
 printf 'other\n' > "$CW_TEST_FAIL_UP_FILE"
+export CW_TEST_REVERSE_FIND=true
 if run_watch "$work/multiple"; then
   fail 'partial project failure returned success'
 fi
+[[ "$(grep -Ec $'/project\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)" == 1 ]] || fail 'nested project did not succeed before the other project failed'
 rm "$CW_TEST_FAIL_UP_FILE"
 run_watch "$work/multiple" || fail 'partial project retry returned an error'
+unset CW_TEST_REVERSE_FIND
 project_up_count="$(grep -Ec $'/project\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)"
 other_up_count="$(grep -Ec $'/other\tcompose (.* )?up ' "$CW_TEST_DOCKER_LOG" || true)"
 [[ "$project_up_count" == 1 ]] || fail 'successful nested change was not deployed exactly once'

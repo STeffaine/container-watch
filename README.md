@@ -69,7 +69,7 @@ Quote paths containing spaces. Use `./` for a relative target path beginning wit
 
 ## Updates and Recovery
 
-On the first run, the checkout's commit before the pull is the baseline. Later runs compare each project with its last successful checkpoint. Only services already running are selected; stopped services and dependencies are not started automatically. Failed updates remain pending and retain their selected services, replica counts, and forced-recreation setting for the next run. Checkpoints advance only after requested updates, image checks, and pruning succeed.
+On the first run, the checkout's commit before the pull is the baseline. Later runs compare each project with its last successful checkpoint. Only services already running are selected; stopped services and dependencies are not started automatically. Failed updates remain pending and retain their selected services, replica counts, and forced-recreation setting for the next run. If a project update fails, checkpoints for projects already processed are retained, so successful deployments are not repeated. Otherwise, checkpoints advance after requested image checks and pruning succeed.
 
 Removed services are skipped on retry, and removed projects are reported. Neither their containers nor volumes are automatically cleaned up. A project deleted before it was recorded in the project registry cannot be identified from older state alone.
 

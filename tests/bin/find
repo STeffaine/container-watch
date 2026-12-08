@@ -5,4 +5,10 @@ if [[ -e "${CW_TEST_FAIL_FIND_FILE:-/nonexistent}" ]]; then
   exit 1
 fi
 
+if [[ "${CW_TEST_REVERSE_FIND:-}" == true && "${1:-}" == . ]]; then
+  set -o pipefail
+  "${CW_TEST_REAL_FIND:-/usr/bin/find}" "$@" | LC_ALL=C sort -r
+  exit $?
+fi
+
 exec "${CW_TEST_REAL_FIND:-/usr/bin/find}" "$@"
