@@ -731,45 +731,56 @@ resolve_project_exclusions() {
   done
 }
 
-validate_compose_project_names() {
-  local compose_file identity compose_name deployment_name compose_path labels label_dir label_files label_file project_dir
+skip_invalid_project() {
+  local compose_file="$1"
+  local identity labels label_line label_dir label_files label_file project_dir compose_path
   local -a label_file_list=()
+  identity="$(project_identity "$compose_file")"
+  if ! labels="$(docker ps --filter label=com.docker.compose.project --format $'{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.project.config_files"}}')"; then
+    log_error "Unable to determine running containers for $identity" >&2
+    return 2
+  fi
+  project_dir="$(cd "${compose_file%/*}" && pwd -P)"
+  compose_path="$project_dir/${compose_file##*/}"
+  while IFS= read -r label_line; do
+    [[ -z "$label_line" ]] && continue
+    label_dir="${label_line%%$'\t'*}"
+    label_files="${label_line#*$'\t'}"
+    if [[ "$label_dir" == "$project_dir" ]]; then return 1; fi
+    IFS=',' read -r -a label_file_list <<< "$label_files"
+    for label_file in "${label_file_list[@]}"; do
+      if [[ "$label_file" == "$compose_path" ]]; then return 1; fi
+    done
+  done <<< "$labels"
+  log_warn "Skipping project $identity (no running containers and invalid Compose configuration)" >&2
+  SKIPPED_INVALID_PROJECTS+=("$compose_file")
+}
+
+validate_compose_project_names() {
+  local compose_file identity compose_name deployment_name compose_path running_status
   local -A identities_by_name=()
   for compose_file in "${COMPOSE_FILES[@]}"; do
     identity="$(project_identity "$compose_file")"
     compose_path="$TARGET_DIR/${compose_file#./}"
     if ! compose_name="$(run_compose "$compose_file" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
-      if ! labels="$(docker ps --filter label=com.docker.compose.project --format $'{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.project.config_files"}}')"; then
-        log_error "Unable to determine running containers for $identity" >&2
-        return 1
-      fi
-      project_dir="$(cd "${compose_file%/*}" && pwd -P)"
-      compose_path="$project_dir/${compose_file##*/}"
-      local running=false
-      while IFS=$'\t' read -r label_dir label_files; do
-        [[ -z "$label_dir$label_files" ]] && continue
-        if [[ "$label_dir" == "$project_dir" ]]; then
-          running=true
-          break
-        fi
-        IFS=',' read -r -a label_file_list <<< "$label_files"
-        for label_file in "${label_file_list[@]}"; do
-          if [[ "$label_file" == "$compose_path" ]]; then
-            running=true
-            break 2
-          fi
-        done
-      done <<< "$labels"
-      if [[ "$running" == false ]]; then
-        log_warn "Skipping project $identity (no running containers and invalid Compose configuration)" >&2
-        SKIPPED_INVALID_PROJECTS+=("$compose_file")
+      if skip_invalid_project "$compose_file"; then
         continue
+      else
+        running_status=$?
+        [[ "$running_status" -eq 1 ]] || return "$running_status"
       fi
       run_compose "$compose_file" config --format json >/dev/null || true
       log_error "Unable to resolve Docker Compose project name for $identity" >&2
       return 1
     fi
-    if ! deployment_name="$(cd "${compose_file%/*}" && run_compose "$compose_path" config --format json | jq -er '.name | select(type == "string" and length > 0)')"; then
+    if ! deployment_name="$(cd "${compose_file%/*}" && run_compose "$compose_path" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
+      if skip_invalid_project "$compose_file"; then
+        continue
+      else
+        running_status=$?
+        [[ "$running_status" -eq 1 ]] || return "$running_status"
+      fi
+      (cd "${compose_file%/*}" && run_compose "$compose_path" config --format json >/dev/null) || true
       log_error "Unable to resolve deployment Compose project name for $identity" >&2
       return 1
     fi

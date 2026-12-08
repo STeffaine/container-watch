@@ -14,7 +14,8 @@ fi
 if [[ "$1" == ps ]]; then
   if [[ "${CW_TEST_FAIL_DOCKER_PS:-}" == true ]]; then exit 1; fi
   if [[ "${CW_TEST_LABEL_RUNNING:-}" == true ]]; then
-    printf '%s\t%s\n' "$PWD/$CW_TEST_INVALID_PROJECT" "$PWD/$CW_TEST_INVALID_PROJECT/compose.yml"
+    label_project="${CW_TEST_INVALID_PROJECT:-project}"
+    printf '%s\t%s\n' "${CW_TEST_LABEL_DIR:-$PWD/$label_project}" "$PWD/$label_project/compose.yml"
   fi
   exit 0
 fi
@@ -88,6 +89,10 @@ case "${1:-}" in
   config)
     if [[ -n "${CW_TEST_INVALID_PROJECT:-}" && "${compose_files[0]}" == "./$CW_TEST_INVALID_PROJECT/compose.yml" ]]; then
       printf 'injected invalid Compose configuration\n' >&2
+      exit 1
+    fi
+    if [[ "${CW_TEST_INVALID_DEPLOYMENT:-}" == true && "$PWD" == */project ]]; then
+      printf 'injected invalid deployment configuration\n' >&2
       exit 1
     fi
     if [[ "${2:-}" == --format && "${3:-}" == json ]]; then

@@ -83,6 +83,11 @@ if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$
   fail 'invalid running project returned success'
 fi
 grep -q 'injected invalid Compose configuration' "$work/invalid-stopped-project/output.log" || fail 'running project configuration error was hidden'
+export CW_TEST_LABEL_DIR=/different/project
+if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
+  fail 'running project with a different working directory returned success'
+fi
+unset CW_TEST_LABEL_DIR
 unset CW_TEST_LABEL_RUNNING
 export CW_TEST_FAIL_DOCKER_PS=true
 if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
@@ -90,6 +95,15 @@ if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$
 fi
 grep -q 'Unable to determine running containers for project' "$work/invalid-stopped-project/output.log" || fail 'Docker container lookup failure was not reported'
 unset CW_TEST_FAIL_DOCKER_PS CW_TEST_INVALID_PROJECT
+export CW_TEST_INVALID_DEPLOYMENT=true
+bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1 || fail 'invalid stopped deployment configuration blocked dry run'
+grep -q 'Skipping project project (no running containers and invalid Compose configuration)' "$work/invalid-stopped-project/output.log" || fail 'invalid stopped deployment was not reported'
+export CW_TEST_LABEL_RUNNING=true
+if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
+  fail 'invalid running deployment configuration returned success'
+fi
+grep -q 'injected invalid deployment configuration' "$work/invalid-stopped-project/output.log" || fail 'running deployment error was hidden'
+unset CW_TEST_INVALID_DEPLOYMENT CW_TEST_LABEL_RUNNING
 printf 'PASS: invalid stopped projects are skipped, running projects and Docker errors fail\n'
 
 new_fixture dry-run-first
