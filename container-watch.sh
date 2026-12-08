@@ -1469,7 +1469,9 @@ resolve_project_exclusions
 validate_compose_project_names
 report_removed_projects "$project_list"
 
+trap 'commit_checkpoints' EXIT
 main_update_flow
+trap - EXIT
 
 if [[ "$CHECK_IMAGES" == true ]]; then
   check_images
