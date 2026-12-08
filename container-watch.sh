@@ -1543,10 +1543,9 @@ else
   while true; do
     sync_git
     run_update_cycle
-    commit_checkpoints
-    PENDING_CHECKPOINTS=()
     [[ "$COMMIT_STEP" -gt 0 ]] || break
     if [[ -z "$(git rev-list -n 1 'HEAD..@{u}')" ]]; then break; fi
+    commit_checkpoints
     log_info "Upstream has more commits; continuing at $(git rev-parse --short HEAD)"
   done
 fi
