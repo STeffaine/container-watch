@@ -34,6 +34,7 @@ IGNORE_PROJECTS=()
 IGNORED_PROJECT_PATHS=()
 COMPOSE_FILES=()
 PENDING_CHECKPOINTS=()
+SKIPPED_INVALID_PROJECTS=()
 
 show_help() {
   cat <<EOF
@@ -731,12 +732,40 @@ resolve_project_exclusions() {
 }
 
 validate_compose_project_names() {
-  local compose_file identity compose_name deployment_name compose_path
+  local compose_file identity compose_name deployment_name compose_path labels label_dir label_files label_file project_dir
+  local -a label_file_list=()
   local -A identities_by_name=()
   for compose_file in "${COMPOSE_FILES[@]}"; do
     identity="$(project_identity "$compose_file")"
     compose_path="$TARGET_DIR/${compose_file#./}"
-    if ! compose_name="$(run_compose "$compose_file" config --format json | jq -er '.name | select(type == "string" and length > 0)')"; then
+    if ! compose_name="$(run_compose "$compose_file" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
+      if ! labels="$(docker ps --filter label=com.docker.compose.project --format $'{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.project.config_files"}}')"; then
+        log_error "Unable to determine running containers for $identity" >&2
+        return 1
+      fi
+      project_dir="$(cd "${compose_file%/*}" && pwd -P)"
+      compose_path="$project_dir/${compose_file##*/}"
+      local running=false
+      while IFS=$'\t' read -r label_dir label_files; do
+        [[ -z "$label_dir$label_files" ]] && continue
+        if [[ "$label_dir" == "$project_dir" ]]; then
+          running=true
+          break
+        fi
+        IFS=',' read -r -a label_file_list <<< "$label_files"
+        for label_file in "${label_file_list[@]}"; do
+          if [[ "$label_file" == "$compose_path" ]]; then
+            running=true
+            break 2
+          fi
+        done
+      done <<< "$labels"
+      if [[ "$running" == false ]]; then
+        log_warn "Skipping project $identity (no running containers and invalid Compose configuration)" >&2
+        SKIPPED_INVALID_PROJECTS+=("$compose_file")
+        continue
+      fi
+      run_compose "$compose_file" config --format json >/dev/null || true
       log_error "Unable to resolve Docker Compose project name for $identity" >&2
       return 1
     fi
@@ -1112,6 +1141,7 @@ check_images() {
   local compose_file
   for compose_file in "${COMPOSE_FILES[@]}"; do
     [[ -z "$compose_file" ]] && continue
+    if array_contains "$compose_file" "${SKIPPED_INVALID_PROJECTS[@]}"; then continue; fi
     local project_name
     project_name="$(project_identity "$compose_file")"
 
@@ -1272,6 +1302,7 @@ main_update_flow() {
   for compose_file in "${COMPOSE_FILES[@]}"; do
     [[ -z "$compose_file" ]] && continue
     register_project_path "$compose_file"
+    if array_contains "$compose_file" "${SKIPPED_INVALID_PROJECTS[@]}"; then continue; fi
     local dir
     dir="$(dirname "$compose_file")"
 

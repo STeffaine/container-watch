@@ -73,6 +73,25 @@ up_count() {
   grep -Ec $'\tcompose (.* )?up (-d|--no-deps)' "$CW_TEST_DOCKER_LOG" || true
 }
 
+new_fixture invalid-stopped-project
+export CW_TEST_INVALID_PROJECT=project
+bash "$script" --dry-run --force-all --check-images --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1 || fail 'invalid stopped project blocked dry run'
+grep -q 'Skipping project project (no running containers and invalid Compose configuration)' "$work/invalid-stopped-project/output.log" || fail 'invalid stopped project was not reported'
+grep -q 'other selected by --force-all' "$work/invalid-stopped-project/output.log" || fail 'valid running project was not processed'
+export CW_TEST_LABEL_RUNNING=true
+if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
+  fail 'invalid running project returned success'
+fi
+grep -q 'injected invalid Compose configuration' "$work/invalid-stopped-project/output.log" || fail 'running project configuration error was hidden'
+unset CW_TEST_LABEL_RUNNING
+export CW_TEST_FAIL_DOCKER_PS=true
+if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
+  fail 'Docker container lookup failure returned success'
+fi
+grep -q 'Unable to determine running containers for project' "$work/invalid-stopped-project/output.log" || fail 'Docker container lookup failure was not reported'
+unset CW_TEST_FAIL_DOCKER_PS CW_TEST_INVALID_PROJECT
+printf 'PASS: invalid stopped projects are skipped, running projects and Docker errors fail\n'
+
 new_fixture dry-run-first
 push_change "$work/dry-run-first"
 dry_head="$(git -C "$work/dry-run-first/target" rev-parse HEAD)"
@@ -587,6 +606,7 @@ if grep -Eq $'\tcompose .* (ps|pull|up|down) |\tpull ' "$CW_TEST_DOCKER_LOG"; th
   fail 'context-dependent Compose name performed a container operation or pull'
 fi
 printf 'PASS: context-dependent Compose names fail before container operations\n'
+
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture target-root

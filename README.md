@@ -94,7 +94,7 @@ A nonempty `CW_COMPOSE_DOWN_OPTIONS` opts in to `docker compose down`, which rem
 
 Projects are identified by their target-relative paths, such as `team/project`; the target itself is `.`. A bare directory name is accepted for `--ignore-project` only when unique. Use `./project` to distinguish a project directly under the target from another with the same name. Paths containing newlines are unsupported.
 
-Compose project names are separate from these paths. Before Docker actions, container-watch resolves every discovered configuration, including ignored projects, and fails on duplicate or inconsistent Compose names or invalid configurations. Assign unique names across the Docker daemon; projects outside the target are not checked.
+Compose project names are separate from these paths. Before Docker actions, container-watch resolves discovered configurations, including ignored projects, and fails on duplicate or inconsistent Compose names. An invalid configuration is skipped if no running container's Compose labels match its directory or file; its pending retry remains untouched. Invalid configurations for running projects and Docker lookup failures still fail the run. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
 
 ## Shared Git Paths
 
