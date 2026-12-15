@@ -868,6 +868,11 @@ validate_compose_project_names() {
   local -A identities_by_name=()
   for compose_file in "${COMPOSE_FILES[@]}"; do
     identity="$(project_identity "$compose_file")"
+    if [[ "$COMPOSE_WRAPPERS" == true ]] && array_contains "$identity" "${IGNORED_PROJECT_PATHS[@]}" &&
+      { [[ -e "${compose_file%/*}/.container-watch-compose" ]] || [[ -L "${compose_file%/*}/.container-watch-compose" ]]; }; then
+      log_warn "Cannot check Compose name collisions involving excluded project $identity without running its wrapper" >&2
+      continue
+    fi
     compose_path="$TARGET_DIR/${compose_file#./}"
     if ! compose_name="$(run_compose "$compose_file" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
       if [[ "$COMPOSE_WRAPPERS" == true ]] && { [[ -e "${compose_file%/*}/.container-watch-compose" ]] || [[ -L "${compose_file%/*}/.container-watch-compose" ]]; }; then

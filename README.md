@@ -94,7 +94,7 @@ A nonempty `CW_COMPOSE_DOWN_OPTIONS` opts in to `docker compose down`, which rem
 
 ### Per-Project Compose Wrappers
 
-For project-specific secret injection or global Compose options, create an executable named `.container-watch-compose` beside the project's primary Compose file and run with `--enable-compose-wrappers`. Projects without a wrapper use `docker compose` as usual. The option enables wrappers for all discovered projects, including ignored projects during name validation; only enable it for trusted repositories and wrappers. A Git update can change a tracked wrapper before it is executed.
+For project-specific secret injection or global Compose options, create an executable named `.container-watch-compose` beside the project's primary Compose file and run with `--enable-compose-wrappers`. Projects without a wrapper use `docker compose` as usual. Excluded projects' wrappers are not run; only enable wrappers for trusted repositories and wrappers. A Git update can change a tracked wrapper before it is executed.
 
 Container-watch runs the wrapper from the project directory and passes the complete Compose argument list, starting with absolute `-f` paths for the primary and optional override files. The wrapper must execute Compose with all of `"$@"`, preserve its exit status, and leave standard output for Compose output. It runs for inspection as well as pull, down, and up. A wrapper that cannot execute, or whose configuration cannot be resolved, fails the run even for a stopped project. Plain `docker` commands, such as image inspection and image-ID pulls, do not use the wrapper. Docker and the Compose plugin must still be installed.
 
@@ -131,7 +131,7 @@ Projects are identified by their target-relative paths, such as `team/project`; 
 ./container-watch.sh --depth 2 --ignore-project team/other
 ```
 
-Compose project names are separate from these paths. Before Docker actions, container-watch resolves discovered configurations, including ignored projects, and fails on duplicate or inconsistent Compose names. An invalid configuration is skipped if no running container's Compose labels match its directory or file; its pending retry remains untouched. Invalid configurations for running projects and Docker lookup failures still fail the run. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
+Compose project names are separate from these paths. Before Docker actions, container-watch resolves discovered configurations, including ignored projects, and fails on duplicate or inconsistent Compose names. When wrappers are enabled, excluded projects with wrappers are not resolved, and a warning identifies each project whose name collisions cannot be checked. An invalid configuration is skipped if no running container's Compose labels match its directory or file; its pending retry remains untouched. Invalid configurations for running projects and Docker lookup failures still fail the run. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
 
 ## Shared Git Paths
 

@@ -113,10 +113,22 @@ unset CW_TEST_FAIL_WRAPPER_OPERATION
 export CW_TEST_FAIL_WRAPPER=project-secret
 if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'failing wrapper returned success'; fi
 grep -q 'injected wrapper failure' "$wrapper_fixture/output.log" || fail 'wrapper failure was not reported'
+for wrapper_filter in --include-project --ignore-project; do
+  if [[ "$wrapper_filter" == --include-project ]]; then wrapper_filter_project=other; else wrapper_filter_project=project; fi
+  : > "$CW_TEST_WRAPPER_LOG"
+  bash "$script" --enable-compose-wrappers --quiet --force-run --force-all --check-images --health-timeout 0 --target "$wrapper_fixture/target" "$wrapper_filter" "$wrapper_filter_project" > "$wrapper_fixture/output.log" 2>&1 || fail "$wrapper_filter ran the excluded failing wrapper"
+  if grep -Fq 'project-secret' "$CW_TEST_WRAPPER_LOG"; then fail "$wrapper_filter executed the excluded wrapper"; fi
+  grep -Fq 'other-secret' "$CW_TEST_WRAPPER_LOG" || fail "$wrapper_filter did not execute the included wrapper"
+  grep -Fq 'Cannot check Compose name collisions involving excluded project project' "$wrapper_fixture/output.log" || fail 'excluded wrapper collision warning was not reported'
+done
+: > "$CW_TEST_WRAPPER_LOG"
+bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" --include-project other > "$wrapper_fixture/output.log" 2>&1 || fail 'dry run executed the excluded failing wrapper'
+if grep -Fq 'project-secret' "$CW_TEST_WRAPPER_LOG"; then fail 'dry run executed the excluded wrapper'; fi
 unset CW_TEST_FAIL_WRAPPER
 chmod -x "$wrapper_fixture/target/project/.container-watch-compose"
 if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'non-executable wrapper returned success'; fi
 grep -q 'Compose wrapper is not an executable file' "$wrapper_fixture/output.log" || fail 'non-executable wrapper was not reported'
+bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" --ignore-project project > "$wrapper_fixture/output.log" 2>&1 || fail 'excluded non-executable wrapper blocked dry run'
 rm "$wrapper_fixture/target/other/.container-watch-compose"
 mkdir "$wrapper_fixture/bin"
 printf '%s\n' '#!/usr/bin/env bash' 'export CW_TEST_INJECTED=sops-secret' "exec sh -c \"\$3\"" > "$wrapper_fixture/bin/sops"
