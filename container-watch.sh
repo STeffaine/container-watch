@@ -33,6 +33,7 @@ ORIGINAL_ARGS=("$@")
 
 IGNORE_IMAGES=()
 IGNORE_PROJECTS=()
+INCLUDE_PROJECTS=()
 IGNORED_PROJECT_PATHS=()
 COMPOSE_FILES=()
 PENDING_CHECKPOINTS=()
@@ -64,6 +65,7 @@ Options:
   --force-reset : Reset a clean checkout to its upstream when branches have diverged (discards local commits)
   --ignore-images IMG... : Specifies images to ignore during consistency checks (can be repeated)
   --ignore-project PROJ... : Ignore target-relative project paths or unique directory names (can be repeated)
+  --include-project PROJ... : Only process target-relative project paths or unique directory names (can be repeated)
   -h, --help : Shows this help message
 EOF
 }
@@ -213,6 +215,18 @@ while [[ $# -gt 0 ]]; do
       shift
       while [[ $# -gt 0 && ! "$1" =~ ^- ]]; do
         IGNORE_PROJECTS+=("$1")
+        shift
+      done
+      ;;
+
+    --include-project)
+      shift
+      if [[ $# -eq 0 || "$1" =~ ^- || -z "$1" ]]; then
+        log_error "Missing project for --include-project"
+        exit 1
+      fi
+      while [[ $# -gt 0 && ! "$1" =~ ^- ]]; do
+        INCLUDE_PROJECTS+=("$1")
         shift
       done
       ;;
@@ -781,28 +795,47 @@ project_identity() {
 }
 
 resolve_project_exclusions() {
-  local exclusion compose_file identity basename_match
-  local -a matches=()
-  for exclusion in "${IGNORE_PROJECTS[@]}"; do
-    matches=()
-    for compose_file in "${COMPOSE_FILES[@]}"; do
-      identity="$(project_identity "$compose_file")"
-      if [[ "$exclusion" == ./* || "$exclusion" == */* || "$exclusion" == . ]]; then
-        [[ "${exclusion#./}" == "$identity" ]] && matches+=("$identity")
-      else
-        basename_match="${identity##*/}"
-        [[ "$exclusion" == "$basename_match" ]] && matches+=("$identity")
+  local filter_kind filter compose_file identity basename_match
+  local -a matches=() filters=() included_paths=()
+  for filter_kind in inclusion exclusion; do
+    if [[ "$filter_kind" == inclusion ]]; then
+      filters=("${INCLUDE_PROJECTS[@]}")
+    else
+      filters=("${IGNORE_PROJECTS[@]}")
+    fi
+    for filter in "${filters[@]}"; do
+      matches=()
+      for compose_file in "${COMPOSE_FILES[@]}"; do
+        identity="$(project_identity "$compose_file")"
+        if [[ "$filter" == ./* || "$filter" == */* || "$filter" == . ]]; then
+          [[ "${filter#./}" == "$identity" ]] && matches+=("$identity")
+        else
+          basename_match="${identity##*/}"
+          [[ "$filter" == "$basename_match" ]] && matches+=("$identity")
+        fi
+      done
+      if (( ${#matches[@]} > 1 )); then
+        log_error "Ambiguous project $filter_kind '$filter'; use a target-relative path:" >&2
+        printf '  ./%q\n' "${matches[@]}" >&2
+        return 1
+      fi
+      if (( ${#matches[@]} == 1 )); then
+        if [[ "$filter_kind" == inclusion ]]; then
+          included_paths+=("${matches[0]}")
+        else
+          IGNORED_PROJECT_PATHS+=("${matches[0]}")
+        fi
       fi
     done
-    if (( ${#matches[@]} > 1 )); then
-      log_error "Ambiguous project exclusion '$exclusion'; use a target-relative path:" >&2
-      printf '  ./%q\n' "${matches[@]}" >&2
-      return 1
-    fi
-    if (( ${#matches[@]} == 1 )); then
-      IGNORED_PROJECT_PATHS+=("${matches[0]}")
-    fi
   done
+  if (( ${#INCLUDE_PROJECTS[@]} > 0 )); then
+    for compose_file in "${COMPOSE_FILES[@]}"; do
+      identity="$(project_identity "$compose_file")"
+      if ! array_contains "$identity" "${included_paths[@]}"; then
+        IGNORED_PROJECT_PATHS+=("$identity")
+      fi
+    done
+  fi
 }
 
 skip_invalid_project() {

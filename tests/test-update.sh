@@ -658,6 +658,39 @@ grep -Fq 'Updating project: team space/project' "$work/identities/output.log" ||
 printf 'PASS: unique identities and explicit or ambiguous exclusions\n'
 
 : > "$CW_TEST_DOCKER_LOG"
+if identity_watch --include-project project; then
+  fail 'ambiguous basename inclusion returned success'
+fi
+grep -q "Ambiguous project inclusion 'project'" "$work/identities/output.log" || fail 'ambiguous inclusion was not explained'
+if grep -Eq $'\tcompose .* (ps|pull|up|down) ' "$CW_TEST_DOCKER_LOG"; then
+  fail 'ambiguous inclusion performed a container operation'
+fi
+identity_watch --check-images --include-project ./project 'team space/project' --include-project other --ignore-project ./project || fail 'project inclusion failed'
+grep -Fq 'Updating project: team space/project' "$work/identities/output.log" || fail 'space-containing included project was not updated'
+grep -Fq 'Checking service: team space/project/app' "$work/identities/output.log" || fail 'included project was not checked'
+grep -Fq 'Skipping project project (ignored)' "$work/identities/output.log" || fail 'exclusion did not override inclusion'
+grep -Fq 'Skipping project nested/project (ignored)' "$work/identities/output.log" || fail 'unlisted project was not skipped'
+[[ "$(up_count)" == 2 ]] || fail 'inclusions and exclusions did not isolate projects'
+: > "$CW_TEST_DOCKER_LOG"
+identity_watch --include-project missing || fail 'unmatched inclusion failed'
+[[ "$(up_count)" == 0 ]] || fail 'unmatched inclusion updated projects'
+if bash "$script" --include-project --dry-run > "$work/identities/output.log" 2>&1; then
+  fail 'missing inclusion returned success'
+fi
+grep -q 'Missing project for --include-project' "$work/identities/output.log" || fail 'missing inclusion was not explained'
+printf 'PASS: project inclusions, exclusions, and ambiguous paths\n'
+
+new_fixture filtered-checkpoint
+run_watch "$work/filtered-checkpoint" || fail 'filtered checkpoint baseline failed'
+push_change "$work/filtered-checkpoint"
+: > "$CW_TEST_DOCKER_LOG"
+(cd "$work/filtered-checkpoint/target" && bash "$script" --quiet --force-run --health-timeout 0 --include-project other) > "$work/filtered-checkpoint/output.log" 2>&1 || fail 'filtered update failed'
+[[ "$(up_count)" == 0 ]] || fail 'filtered project was updated'
+run_watch "$work/filtered-checkpoint" || fail 'update after filtering failed'
+[[ "$(up_count)" == 1 ]] || fail 'filtering consumed the excluded project changes'
+printf 'PASS: filtering preserves excluded project changes for a later run\n'
+
+: > "$CW_TEST_DOCKER_LOG"
 new_fixture compose-name-collision
 mkdir -p "$work/compose-name-collision/author/nested/project"
 cp "$work/compose-name-collision/author/project/compose.yml" "$work/compose-name-collision/author/nested/project/compose.yml"

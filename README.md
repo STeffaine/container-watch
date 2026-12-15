@@ -57,6 +57,7 @@ The primary file must be exactly one of `compose.yaml`, `compose.yml`, `docker-c
 | `--check-all-image-ids` | With `--check-images`, pull and compare image IDs for all tags, not just `latest`. |
 | `--ignore-images IMG...` | Exclude image references from image checks. |
 | `--ignore-project PROJ...` | Exclude target-relative project paths or unique directory names from updates and checks. |
+| `--include-project PROJ...` | Include only target-relative project paths or unique directory names in updates and checks. |
 | `--prune-images`, `-p` | Prune dangling images across the Docker daemon after successful updates and checks, including on no-change runs. |
 | `--health-timeout N` | Seconds to wait for selected replicas to be ready (default: 60; 0 checks once). |
 | `--health-interval N` | Seconds between readiness checks (default: 2; must be positive). |
@@ -123,7 +124,12 @@ Dry runs execute wrappers for read-only inspection. Wrappers and secret tools ma
 
 ## Project Identity
 
-Projects are identified by their target-relative paths, such as `team/project`; the target itself is `.`. A bare directory name is accepted for `--ignore-project` only when unique. Use `./project` to distinguish a project directly under the target from another with the same name. Paths containing newlines are unsupported.
+Projects are identified by their target-relative paths, such as `team/project`; the target itself is `.`. Paths are relative to the invocation directory by default, or to `--target` when specified. A bare directory name is accepted for `--include-project` and `--ignore-project` only when unique. Use `./project` to distinguish a project directly under the target from another with the same name. Both options accept multiple paths and can be repeated; exclusions take precedence over inclusions. Unmatched inclusions select no projects. Paths containing newlines are unsupported.
+
+```bash
+./container-watch.sh --depth 2 --include-project ./project team/other
+./container-watch.sh --depth 2 --ignore-project team/other
+```
 
 Compose project names are separate from these paths. Before Docker actions, container-watch resolves discovered configurations, including ignored projects, and fails on duplicate or inconsistent Compose names. An invalid configuration is skipped if no running container's Compose labels match its directory or file; its pending retry remains untouched. Invalid configurations for running projects and Docker lookup failures still fail the run. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
 
