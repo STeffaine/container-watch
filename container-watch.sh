@@ -37,7 +37,7 @@ INCLUDE_PROJECTS=()
 IGNORED_PROJECT_PATHS=()
 COMPOSE_FILES=()
 PENDING_CHECKPOINTS=()
-SKIPPED_INVALID_PROJECTS=()
+SKIPPED_STOPPED_PROJECTS=()
 
 show_help() {
   cat <<EOF
@@ -838,39 +838,55 @@ resolve_project_exclusions() {
   fi
 }
 
-skip_invalid_project() {
-  local compose_file="$1"
-  local identity labels label_line label_dir label_files label_file project_dir compose_path
+project_has_running_labels() {
+  local compose_file="$1" labels="$2"
+  local label_line label_dir label_files label_file project_dir compose_path
   local -a label_file_list=()
-  identity="$(project_identity "$compose_file")"
-  if ! labels="$(docker ps --filter label=com.docker.compose.project --format $'{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.project.config_files"}}')"; then
-    log_error "Unable to determine running containers for $identity" >&2
-    return 2
-  fi
-  project_dir="$(cd "${compose_file%/*}" && pwd -P)"
+  project_dir="$(cd "${compose_file%/*}" && pwd -P)" || return 2
   compose_path="$project_dir/${compose_file##*/}"
   while IFS= read -r label_line; do
     [[ -z "$label_line" ]] && continue
     label_dir="${label_line%%$'\t'*}"
     label_files="${label_line#*$'\t'}"
-    if [[ "$label_dir" == "$project_dir" ]]; then return 1; fi
+    if [[ "$label_dir" == "$project_dir" || "$label_dir" -ef "$project_dir" ]]; then return 0; fi
     IFS=',' read -r -a label_file_list <<< "$label_files"
     for label_file in "${label_file_list[@]}"; do
-      if [[ "$label_file" == "$compose_path" ]]; then return 1; fi
+      if [[ "$label_file" == "$compose_path" || "$label_file" -ef "$compose_path" ]]; then return 0; fi
     done
   done <<< "$labels"
-  log_warn "Skipping project $identity (no running containers and invalid Compose configuration)" >&2
-  SKIPPED_INVALID_PROJECTS+=("$compose_file")
+  return 1
 }
 
 validate_compose_project_names() {
-  local compose_file identity compose_name deployment_name compose_path running_status
+  local compose_file identity compose_name deployment_name compose_path running_status labels label_line
   local -A identities_by_name=()
+  if (( ${#COMPOSE_FILES[@]} > 0 )); then
+    if ! labels="$(docker ps --filter label=com.docker.compose.project --format $'{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.project.config_files"}}')"; then
+      log_error "Unable to determine running containers from Docker labels" >&2
+      return 1
+    fi
+    while IFS= read -r label_line; do
+      [[ -z "$label_line" ]] && continue
+      if [[ "$label_line" != *$'\t'* || "$label_line" == $'\t' ]]; then
+        log_error "Unable to identify a running Compose container from its Docker labels" >&2
+        return 1
+      fi
+    done <<< "$labels"
+  fi
   for compose_file in "${COMPOSE_FILES[@]}"; do
     identity="$(project_identity "$compose_file")"
     if [[ "$COMPOSE_WRAPPERS" == true ]] && array_contains "$identity" "${IGNORED_PROJECT_PATHS[@]}" &&
       { [[ -e "${compose_file%/*}/.container-watch-compose" ]] || [[ -L "${compose_file%/*}/.container-watch-compose" ]]; }; then
       log_warn "Cannot check Compose name collisions involving excluded project $identity without running its wrapper" >&2
+      continue
+    fi
+    if project_has_running_labels "$compose_file" "$labels"; then
+      :
+    else
+      running_status=$?
+      [[ "$running_status" -eq 1 ]] || return "$running_status"
+      log_warn "Skipping project $identity (no running containers; Compose name collisions cannot be checked)" >&2
+      SKIPPED_STOPPED_PROJECTS+=("$compose_file")
       continue
     fi
     compose_path="$TARGET_DIR/${compose_file#./}"
@@ -879,12 +895,6 @@ validate_compose_project_names() {
         run_compose "$compose_file" config --format json >/dev/null || true
         log_error "Unable to resolve Docker Compose project name using wrapper for $identity" >&2
         return 1
-      fi
-      if skip_invalid_project "$compose_file"; then
-        continue
-      else
-        running_status=$?
-        [[ "$running_status" -eq 1 ]] || return "$running_status"
       fi
       run_compose "$compose_file" config --format json >/dev/null || true
       log_error "Unable to resolve Docker Compose project name for $identity" >&2
@@ -895,12 +905,6 @@ validate_compose_project_names() {
         (cd "${compose_file%/*}" && run_compose "$compose_path" config --format json >/dev/null) || true
         log_error "Unable to resolve deployment Compose project name using wrapper for $identity" >&2
         return 1
-      fi
-      if skip_invalid_project "$compose_file"; then
-        continue
-      else
-        running_status=$?
-        [[ "$running_status" -eq 1 ]] || return "$running_status"
       fi
       (cd "${compose_file%/*}" && run_compose "$compose_path" config --format json >/dev/null) || true
       log_error "Unable to resolve deployment Compose project name for $identity" >&2
@@ -1280,7 +1284,7 @@ check_images() {
   local compose_file
   for compose_file in "${COMPOSE_FILES[@]}"; do
     [[ -z "$compose_file" ]] && continue
-    if array_contains "$compose_file" "${SKIPPED_INVALID_PROJECTS[@]}"; then continue; fi
+    if array_contains "$compose_file" "${SKIPPED_STOPPED_PROJECTS[@]}"; then continue; fi
     local project_name
     project_name="$(project_identity "$compose_file")"
 
@@ -1440,8 +1444,8 @@ main_update_flow() {
   local compose_file
   for compose_file in "${COMPOSE_FILES[@]}"; do
     [[ -z "$compose_file" ]] && continue
+    if array_contains "$compose_file" "${SKIPPED_STOPPED_PROJECTS[@]}"; then continue; fi
     register_project_path "$compose_file"
-    if array_contains "$compose_file" "${SKIPPED_INVALID_PROJECTS[@]}"; then continue; fi
     local dir
     dir="$(dirname "$compose_file")"
 
@@ -1463,17 +1467,15 @@ main_update_flow() {
     checkpoint="$STATE_DIR/projects/$project_key"
     pending_file="$STATE_DIR/projects/$project_key.pending"
 
-    if [[ ! -f "$pending_file" ]]; then
-      local running_status
-      if project_running "$compose_file"; then
-        :
-      else
-        running_status=$?
-        if [[ "$running_status" -eq 1 ]]; then
-          continue
-        fi
-        return "$running_status"
+    local running_status
+    if project_running "$compose_file"; then
+      :
+    else
+      running_status=$?
+      if [[ "$running_status" -eq 1 ]]; then
+        continue
       fi
+      return "$running_status"
     fi
 
     if [[ -f "$checkpoint" ]]; then
@@ -1588,7 +1590,7 @@ run_update_cycle() {
   local project_list
   COMPOSE_FILES=()
   IGNORED_PROJECT_PATHS=()
-  SKIPPED_INVALID_PROJECTS=()
+  SKIPPED_STOPPED_PROJECTS=()
   PENDING_CHECKPOINTS=()
   project_list="$(discover_projects)"
   if [[ -n "$project_list" ]]; then

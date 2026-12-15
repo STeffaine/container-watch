@@ -113,6 +113,25 @@ unset CW_TEST_FAIL_WRAPPER_OPERATION
 export CW_TEST_FAIL_WRAPPER=project-secret
 if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'failing wrapper returned success'; fi
 grep -q 'injected wrapper failure' "$wrapper_fixture/output.log" || fail 'wrapper failure was not reported'
+export CW_TEST_STOPPED_PROJECT=project
+: > "$CW_TEST_WRAPPER_LOG"
+bash "$script" --enable-compose-wrappers --quiet --force-run --force-all --check-images --health-timeout 0 --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1 || fail 'stopped project wrapper blocked deployment'
+if grep -Fq 'project-secret' "$CW_TEST_WRAPPER_LOG"; then fail 'stopped project wrapper was executed'; fi
+grep -Fq 'other-secret' "$CW_TEST_WRAPPER_LOG" || fail 'running project wrapper was not executed'
+grep -Fq 'Skipping project project (no running containers' "$wrapper_fixture/output.log" || fail 'stopped project was not reported'
+: > "$CW_TEST_WRAPPER_LOG"
+bash "$script" --enable-compose-wrappers --dry-run --force-all --check-images --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1 || fail 'stopped wrapper blocked dry run'
+if grep -Fq 'project-secret' "$CW_TEST_WRAPPER_LOG"; then fail 'dry run executed the stopped wrapper'; fi
+export CW_TEST_FAIL_DOCKER_PS=true
+if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'Docker lookup failure skipped stopped project'; fi
+unset CW_TEST_FAIL_DOCKER_PS
+export CW_TEST_MISSING_LABELS=true
+if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'missing running-container labels returned success'; fi
+grep -q 'Unable to identify a running Compose container' "$wrapper_fixture/output.log" || fail 'missing running-container labels were not reported'
+export CW_TEST_MISSING_LABELS=after
+if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'missing labels after valid containers returned success'; fi
+unset CW_TEST_MISSING_LABELS
+unset CW_TEST_STOPPED_PROJECT
 for wrapper_filter in --include-project --ignore-project; do
   if [[ "$wrapper_filter" == --include-project ]]; then wrapper_filter_project=other; else wrapper_filter_project=project; fi
   : > "$CW_TEST_WRAPPER_LOG"
@@ -151,7 +170,7 @@ printf 'PASS: per-project Compose wrappers require opt-in and preserve environme
 new_fixture invalid-stopped-project
 export CW_TEST_INVALID_PROJECT=project
 bash "$script" --dry-run --force-all --check-images --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1 || fail 'invalid stopped project blocked dry run'
-grep -q 'Skipping project project (no running containers and invalid Compose configuration)' "$work/invalid-stopped-project/output.log" || fail 'invalid stopped project was not reported'
+grep -q 'Skipping project project (no running containers' "$work/invalid-stopped-project/output.log" || fail 'invalid stopped project was not reported'
 grep -q 'other selected by --force-all' "$work/invalid-stopped-project/output.log" || fail 'valid running project was not processed'
 export CW_TEST_LABEL_RUNNING=true
 if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
@@ -168,11 +187,11 @@ export CW_TEST_FAIL_DOCKER_PS=true
 if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
   fail 'Docker container lookup failure returned success'
 fi
-grep -q 'Unable to determine running containers for project' "$work/invalid-stopped-project/output.log" || fail 'Docker container lookup failure was not reported'
+grep -q 'Unable to determine running containers from Docker labels' "$work/invalid-stopped-project/output.log" || fail 'Docker container lookup failure was not reported'
 unset CW_TEST_FAIL_DOCKER_PS CW_TEST_INVALID_PROJECT
 export CW_TEST_INVALID_DEPLOYMENT=true
 bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1 || fail 'invalid stopped deployment configuration blocked dry run'
-grep -q 'Skipping project project (no running containers and invalid Compose configuration)' "$work/invalid-stopped-project/output.log" || fail 'invalid stopped deployment was not reported'
+grep -q 'Skipping project project (no running containers' "$work/invalid-stopped-project/output.log" || fail 'invalid stopped deployment was not reported'
 export CW_TEST_LABEL_RUNNING=true
 if bash "$script" --dry-run --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1; then
   fail 'invalid running deployment configuration returned success'
@@ -483,7 +502,12 @@ if run_watch "$work/retry"; then
 fi
 rm "$CW_TEST_FAIL_UP_FILE"
 rm "$CW_TEST_STOP_ON_FAILURE_FILE"
-run_watch "$work/retry" || fail 'retry returned an error'
+run_watch "$work/retry" || fail 'stopped pending retry returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'stopped pending project was retried'
+pending_count="$(find "$work/retry/target/.git/container-watch" -name '*.pending' | wc -l)"
+[[ "$pending_count" == 1 ]] || fail 'stopped project lost its pending retry'
+rm "$CW_TEST_NO_RUNNING_FILE"
+run_watch "$work/retry" || fail 'retry after project restart returned an error'
 [[ "$(up_count)" == 2 ]] || fail 'failed deployment was not retried'
 [[ "$(grep -c -- '--scale app=2' "$CW_TEST_DOCKER_LOG")" == 2 ]] || fail 'replica count was not preserved across failed deployment retry'
 run_watch "$work/retry" || fail 'post-retry rerun returned an error'

@@ -16,10 +16,18 @@ fi
 
 if [[ "$1" == ps ]]; then
   if [[ "${CW_TEST_FAIL_DOCKER_PS:-}" == true ]]; then exit 1; fi
-  if [[ "${CW_TEST_LABEL_RUNNING:-}" == true ]]; then
-    label_project="${CW_TEST_INVALID_PROJECT:-project}"
-    printf '%s\t%s\n' "${CW_TEST_LABEL_DIR:-$PWD/$label_project}" "$PWD/$label_project/compose.yml"
-  fi
+  if [[ "${CW_TEST_MISSING_LABELS:-}" == true ]]; then printf '\t\n'; exit 0; fi
+  if [[ -e "${CW_TEST_NO_RUNNING_FILE:-/nonexistent}" ]]; then exit 0; fi
+  while IFS= read -r -d '' compose_file; do
+    label_project="${compose_file%/*}"
+    label_project="${label_project#./}"
+    if [[ "$label_project" == "${CW_TEST_STOPPED_PROJECT:-}" ]]; then continue; fi
+    if [[ "${CW_TEST_LABEL_RUNNING:-}" != true ]] && { [[ "$label_project" == "${CW_TEST_INVALID_PROJECT:-}" ]] || { [[ "${CW_TEST_INVALID_DEPLOYMENT:-}" == true ]] && [[ "$label_project" == project ]]; }; }; then continue; fi
+    label_dir="$(cd "${compose_file%/*}" && pwd -P)"
+    if [[ "$label_project" == "${CW_TEST_INVALID_PROJECT:-project}" && -n "${CW_TEST_LABEL_DIR:-}" ]]; then label_dir="$CW_TEST_LABEL_DIR"; fi
+    printf '%s\t%s\n' "$label_dir" "$(cd "${compose_file%/*}" && pwd -P)/${compose_file##*/}"
+  done < <("$CW_TEST_REAL_FIND" . -path './.git' -prune -o -type f \( -name compose.yml -o -name compose.yaml -o -name docker-compose.yml -o -name docker-compose.yaml \) -print0)
+  if [[ "${CW_TEST_MISSING_LABELS:-}" == after ]]; then printf '\t\n'; fi
   exit 0
 fi
 

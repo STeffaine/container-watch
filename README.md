@@ -71,7 +71,7 @@ Quote paths containing spaces. Use `./` for a relative target path beginning wit
 
 ## Updates and Recovery
 
-On the first run, the checkout's commit before the pull is the baseline. Later runs compare each project with its last successful checkpoint. Only services already running are selected; stopped services and dependencies are not started automatically. Failed updates remain pending and retain their selected services, replica counts, and forced-recreation setting for the next run. If a project update fails, checkpoints for projects already processed are retained, so successful deployments are not repeated. Otherwise, checkpoints advance after requested image checks and pruning succeed.
+On the first run, the checkout's commit before the pull is the baseline. Later runs compare each project with its last successful checkpoint. Only services already running are selected; stopped services and dependencies are not started automatically. Failed updates remain pending and retain their selected services, replica counts, and forced-recreation setting for the next run. If a project has no running containers, its retry remains pending until it is started again. If a project update fails, checkpoints for projects already processed are retained, so successful deployments are not repeated. Otherwise, checkpoints advance after requested image checks and pruning succeed.
 
 Removed services are skipped on retry, and removed projects are reported. Neither their containers nor volumes are automatically cleaned up. A project deleted before it was recorded in the project registry cannot be identified from older state alone.
 
@@ -96,7 +96,7 @@ A nonempty `CW_COMPOSE_DOWN_OPTIONS` opts in to `docker compose down`, which rem
 
 For project-specific secret injection or global Compose options, create an executable named `.container-watch-compose` beside the project's primary Compose file and run with `--enable-compose-wrappers`. Projects without a wrapper use `docker compose` as usual. Excluded projects' wrappers are not run; only enable wrappers for trusted repositories and wrappers. A Git update can change a tracked wrapper before it is executed.
 
-Container-watch runs the wrapper from the project directory and passes the complete Compose argument list, starting with absolute `-f` paths for the primary and optional override files. The wrapper must execute Compose with all of `"$@"`, preserve its exit status, and leave standard output for Compose output. It runs for inspection as well as pull, down, and up. A wrapper that cannot execute, or whose configuration cannot be resolved, fails the run even for a stopped project. Plain `docker` commands, such as image inspection and image-ID pulls, do not use the wrapper. Docker and the Compose plugin must still be installed.
+Container-watch runs the wrapper from the project directory and passes the complete Compose argument list, starting with absolute `-f` paths for the primary and optional override files. The wrapper must execute Compose with all of `"$@"`, preserve its exit status, and leave standard output for Compose output. It runs for inspection as well as pull, down, and up, but is not run for stopped projects. A wrapper that cannot execute, or whose configuration cannot be resolved, fails the run for a running project. Plain `docker` commands, such as image inspection and image-ID pulls, do not use the wrapper. Docker and the Compose plugin must still be installed.
 
 For example, an Infisical wrapper:
 
@@ -131,7 +131,7 @@ Projects are identified by their target-relative paths, such as `team/project`; 
 ./container-watch.sh --depth 2 --ignore-project team/other
 ```
 
-Compose project names are separate from these paths. Before Docker actions, container-watch resolves discovered configurations, including ignored projects, and fails on duplicate or inconsistent Compose names. When wrappers are enabled, excluded projects with wrappers are not resolved, and a warning identifies each project whose name collisions cannot be checked. An invalid configuration is skipped if no running container's Compose labels match its directory or file; its pending retry remains untouched. Invalid configurations for running projects and Docker lookup failures still fail the run. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
+Compose project names are separate from these paths. Before Docker actions, container-watch uses running containers' Compose labels to match each project by working directory or configuration file. Projects without matching running containers are skipped without resolving their configurations or running wrappers; their pending retries and checkpoints remain untouched. Docker lookup failures and running containers missing both identifying labels fail the run. Name validation checks running projects, including ignored projects without wrappers, and fails on duplicate or inconsistent Compose names. Excluded projects with enabled wrappers are not resolved. A warning identifies each stopped or excluded project whose name collisions cannot be checked. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
 
 ## Shared Git Paths
 
