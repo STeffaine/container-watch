@@ -73,6 +73,69 @@ up_count() {
   grep -Ec $'\tcompose (.* )?up (-d|--no-deps)' "$CW_TEST_DOCKER_LOG" || true
 }
 
+new_fixture "wrapper ' tests"
+wrapper_fixture="$work/wrapper ' tests"
+export CW_TEST_WRAPPER_LOG="$wrapper_fixture/wrappers.log"
+export CW_TEST_ENV_LOG="$wrapper_fixture/environment.log"
+for wrapper_project in project other; do
+  printf '%s\n' \
+    '#!/usr/bin/env bash' \
+    'set -euo pipefail' \
+    "export CW_TEST_INJECTED=\"\${PWD##*/}-secret\"" \
+    "printf '%s\t%s\t' \"\$PWD\" \"\$CW_TEST_INJECTED\" >> \"\$CW_TEST_WRAPPER_LOG\"" \
+    "printf '%q ' \"\$@\" >> \"\$CW_TEST_WRAPPER_LOG\"" \
+    "printf '\n' >> \"\$CW_TEST_WRAPPER_LOG\"" \
+    "if [[ \"\${CW_TEST_FAIL_WRAPPER:-}\" == \"\$CW_TEST_INJECTED\" ]]; then printf 'injected wrapper failure\n' >&2; exit 1; fi" \
+    "if [[ \"\$CW_TEST_INJECTED\" == project-secret && \" \$* \" == *\" \${CW_TEST_FAIL_WRAPPER_OPERATION:-never-match} \"* ]]; then exit 1; fi" \
+    'exec docker compose "$@"' > "$wrapper_fixture/target/$wrapper_project/.container-watch-compose"
+  chmod +x "$wrapper_fixture/target/$wrapper_project/.container-watch-compose"
+done
+printf 'services:\n  app:\n    environment:\n      TEST: value\n' > "$wrapper_fixture/target/project/compose.override.yml"
+printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS="--timeout 3"' 'CW_COMPOSE_UP_OPTIONS="--timeout '\''30 seconds'\''"' > "$wrapper_fixture/target/project/.env"
+run_watch "$wrapper_fixture" || fail 'default execution with wrappers present failed'
+[[ ! -e "$CW_TEST_WRAPPER_LOG" ]] || fail 'wrapper executed without opt-in'
+: > "$CW_TEST_ENV_LOG"
+bash "$script" --enable-compose-wrappers --quiet --force-run --force-all --health-timeout 0 --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1 || fail 'wrapper deployment failed'
+grep -Fq "$wrapper_fixture/target/project"$'\tproject-secret\t' "$CW_TEST_WRAPPER_LOG" || fail 'project wrapper did not run in its project directory'
+grep -Fq "$wrapper_fixture/target/other"$'\tother-secret\t' "$CW_TEST_WRAPPER_LOG" || fail 'other project wrapper did not run independently'
+grep -Fq "$wrapper_fixture/target/project"$'\tproject-secret' "$CW_TEST_ENV_LOG" || fail 'project wrapper did not inject its environment into Docker'
+grep -Fq "$wrapper_fixture/target/other"$'\tother-secret' "$CW_TEST_ENV_LOG" || fail 'other wrapper did not inject its environment into Docker'
+for wrapper_command in config ps pull down up; do
+  grep -E "project-secret.* $wrapper_command( |$)" "$CW_TEST_WRAPPER_LOG" >/dev/null || fail "$wrapper_command did not use the project wrapper"
+done
+grep -Fq 'compose.override.yml' "$CW_TEST_WRAPPER_LOG" || fail 'wrapper did not receive the override file'
+grep -Fq '30\ seconds' "$CW_TEST_WRAPPER_LOG" || fail 'wrapper did not preserve an argument containing spaces'
+for wrapper_operation in pull down up; do
+  export CW_TEST_FAIL_WRAPPER_OPERATION="$wrapper_operation"
+  if bash "$script" --enable-compose-wrappers --quiet --force-run --force-all --health-timeout 0 --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail "failed wrapper $wrapper_operation returned success"; fi
+done
+unset CW_TEST_FAIL_WRAPPER_OPERATION
+export CW_TEST_FAIL_WRAPPER=project-secret
+if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'failing wrapper returned success'; fi
+grep -q 'injected wrapper failure' "$wrapper_fixture/output.log" || fail 'wrapper failure was not reported'
+unset CW_TEST_FAIL_WRAPPER
+chmod -x "$wrapper_fixture/target/project/.container-watch-compose"
+if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'non-executable wrapper returned success'; fi
+grep -q 'Compose wrapper is not an executable file' "$wrapper_fixture/output.log" || fail 'non-executable wrapper was not reported'
+rm "$wrapper_fixture/target/other/.container-watch-compose"
+mkdir "$wrapper_fixture/bin"
+printf '%s\n' '#!/usr/bin/env bash' 'export CW_TEST_INJECTED=sops-secret' "exec sh -c \"\$3\"" > "$wrapper_fixture/bin/sops"
+chmod +x "$wrapper_fixture/bin/sops"
+printf '%s\n' \
+  '#!/usr/bin/env bash' \
+  'set -euo pipefail' \
+  "$(awk '/^A SOPS wrapper using/{capture=1; next} capture && /^\x60\x60\x60bash$/{in_code=1; next} in_code && /^\x60\x60\x60$/{exit} in_code && NR {print}' "$test_dir/../README.md" | tail -n +3)" > "$wrapper_fixture/target/project/.container-watch-compose"
+chmod +x "$wrapper_fixture/target/project/.container-watch-compose"
+printf '%s\n' "CW_COMPOSE_UP_OPTIONS=\"--timeout '30 seconds;\$(false)'\"" > "$wrapper_fixture/target/project/.env"
+: > "$CW_TEST_ENV_LOG"
+export CW_TEST_DOCKER_ARGS_LOG="$wrapper_fixture/docker-args.log"
+PATH="$wrapper_fixture/bin:$PATH" bash "$script" --enable-compose-wrappers --quiet --force-run --force-all --health-timeout 0 --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1 || fail 'SOPS example wrapper failed to preserve arguments'
+grep -Fq "$(printf '%q' "30 seconds;\$(false)")" "$CW_TEST_DOCKER_ARGS_LOG" || fail 'SOPS example changed or executed an argument'
+grep -Fq "$wrapper_fixture/target/project"$'\tsops-secret' "$CW_TEST_ENV_LOG" || fail 'SOPS example did not inject the environment'
+grep -Fq "$wrapper_fixture/target/other"$'\t' "$CW_TEST_ENV_LOG" || fail 'project without a wrapper did not use Docker directly'
+unset CW_TEST_WRAPPER_LOG CW_TEST_ENV_LOG CW_TEST_DOCKER_ARGS_LOG
+printf 'PASS: per-project Compose wrappers require opt-in and preserve environment, arguments, and failures\n'
+
 new_fixture invalid-stopped-project
 export CW_TEST_INVALID_PROJECT=project
 bash "$script" --dry-run --force-all --check-images --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1 || fail 'invalid stopped project blocked dry run'

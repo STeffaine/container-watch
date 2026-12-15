@@ -48,6 +48,7 @@ The primary file must be exactly one of `compose.yaml`, `compose.yml`, `docker-c
 | `--target DIR`, `-t` | Target directory (default: current directory). Relative paths resolve from the invocation directory. |
 | `--depth N`, `-d` | Search up to N levels below the target (default: 1; 0 searches the target itself; maximum: 2147483646). |
 | `--dry-run`, `-n` | Preview actions without changing Git, Docker, or deployment state. |
+| `--enable-compose-wrappers` | Allow per-project `.container-watch-compose` executables. |
 | `--force-all`, `-a` | Recreate running services in all non-ignored projects, even if unchanged. May cause downtime. |
 | `--force-run`, `-f` | Bypass the lock; concurrent runs can conflict. |
 | `--force-reset` | Reset a clean checkout to its upstream when histories diverge, discarding local commits. |
@@ -89,6 +90,36 @@ CW_COMPOSE_DOWN_OPTIONS="--timeout 30"
 Set each variable at most once, at the beginning of a line with no spaces around `=`. Values are single-line argument lists, not shell commands: quotes group arguments, and backslashes escape characters outside single quotes. There is no variable expansion, command substitution, or comment syntax. Invalid quoting, empty individual arguments, and duplicate assignments are rejected. Compose also reads `.env`, so use syntax it accepts.
 
 A nonempty `CW_COMPOSE_DOWN_OPTIONS` opts in to `docker compose down`, which removes containers and networks; options such as `--volumes` also remove volumes. `--force-all` cannot be combined with `--no-recreate` in `CW_COMPOSE_UP_OPTIONS`.
+
+### Per-Project Compose Wrappers
+
+For project-specific secret injection or global Compose options, create an executable named `.container-watch-compose` beside the project's primary Compose file and run with `--enable-compose-wrappers`. Projects without a wrapper use `docker compose` as usual. The option enables wrappers for all discovered projects, including ignored projects during name validation; only enable it for trusted repositories and wrappers. A Git update can change a tracked wrapper before it is executed.
+
+Container-watch runs the wrapper from the project directory and passes the complete Compose argument list, starting with absolute `-f` paths for the primary and optional override files. The wrapper must execute Compose with all of `"$@"`, preserve its exit status, and leave standard output for Compose output. It runs for inspection as well as pull, down, and up. A wrapper that cannot execute, or whose configuration cannot be resolved, fails the run even for a stopped project. Plain `docker` commands, such as image inspection and image-ID pulls, do not use the wrapper. Docker and the Compose plugin must still be installed.
+
+For example, an Infisical wrapper:
+
+```bash
+#!/usr/bin/env bash
+exec infisical run -- docker compose "$@"
+```
+
+A SOPS wrapper using a project-relative encrypted file and disabling Compose's default environment file:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+command='exec docker compose --env-file /dev/null'
+for argument in "$@"; do
+    quoted="${argument//\'/\'\"\'\"\'}"
+    command+=" '$quoted'"
+done
+exec sops exec-env secrets/production.yml "$command"
+```
+
+Make the wrapper executable (`chmod +x project/.container-watch-compose`) and configure the secret tool's authentication for unattended runs. SOPS receives a shell command, so the example quotes each argument; do not concatenate unquoted arguments or secrets into it. Compose interpolation uses the injected environment, but container-watch still reads its own `CW_COMPOSE_*_OPTIONS` from the project's `.env` independently.
+
+Dry runs execute wrappers for read-only inspection. Wrappers and secret tools may authenticate, contact external services, or have other side effects even in a dry run. Avoid printing secrets or resolved Compose configuration to logs.
 
 ## Project Identity
 

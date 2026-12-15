@@ -2,6 +2,9 @@
 set -euo pipefail
 
 printf '%s\t%s\n' "$PWD" "$*" >> "$CW_TEST_DOCKER_LOG"
+if [[ -n "${CW_TEST_ENV_LOG:-}" ]]; then
+  printf '%s\t%s\n' "$PWD" "${CW_TEST_INJECTED:-}" >> "$CW_TEST_ENV_LOG"
+fi
 if [[ -n "${CW_TEST_DOCKER_ARGS_LOG:-}" ]]; then
   printf '%q ' "$@" >> "$CW_TEST_DOCKER_ARGS_LOG"
   printf '\n' >> "$CW_TEST_DOCKER_ARGS_LOG"
@@ -80,8 +83,8 @@ fi
 
 shift
 compose_files=()
-while [[ "${1:-}" == -f ]]; do
-  compose_files+=("$2")
+while [[ "${1:-}" == -f || "${1:-}" == --env-file ]]; do
+  if [[ "$1" == -f ]]; then compose_files+=("$2"); fi
   shift 2
 done
 

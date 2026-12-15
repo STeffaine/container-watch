@@ -24,6 +24,7 @@ PRUNE_IMAGES=false
 QUIET=false
 CHECK_ALL_IMAGE_IDS=false
 DRY_RUN=false
+COMPOSE_WRAPPERS=false
 SELF_UPDATE=false
 SELF_UPDATE_REPO="${CONTAINER_WATCH_REPO:-https://github.com/steffaine/container-watch.git}"
 SELF_UPDATE_REF=""
@@ -47,6 +48,7 @@ Options:
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
   -a, --force-all : Recreates running services in all non-ignored projects, regardless of changes
   -n, --dry-run : Preview actions without changing Git, Docker, or deployment state
+  --enable-compose-wrappers : Allow per-project .container-watch-compose executables
   -c, --commit-step N : Pull and deploy N upstream commits at a time, oldest first, instead of jumping to the latest (default: 0 = all at once)
   -d, --depth N : Search project directories up to N levels below target (0-2147483646; default: 1)
   --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
@@ -117,6 +119,11 @@ while [[ $# -gt 0 ]]; do
 
     -n|--dry-run)
       DRY_RUN=true
+      shift
+      ;;
+
+    --enable-compose-wrappers)
+      COMPOSE_WRAPPERS=true
       shift
       ;;
 
@@ -750,6 +757,21 @@ run_compose() {
     compose_args+=(-f "$override_file")
   fi
 
+  if [[ "$COMPOSE_WRAPPERS" == true ]] && { [[ -e "$compose_dir/.container-watch-compose" ]] || [[ -L "$compose_dir/.container-watch-compose" ]]; }; then
+    local absolute_dir
+    absolute_dir="$(cd "$compose_dir" && pwd -P)" || return 1
+    if [[ ! -f "$absolute_dir/.container-watch-compose" || ! -x "$absolute_dir/.container-watch-compose" ]]; then
+      log_error "Compose wrapper is not an executable file: $absolute_dir/.container-watch-compose" >&2
+      return 1
+    fi
+    compose_args=(-f "$absolute_dir/$compose_name")
+    if [[ -f "$override_file" ]]; then
+      compose_args+=(-f "$absolute_dir/${override_file##*/}")
+    fi
+    (cd "$absolute_dir" && "$absolute_dir/.container-watch-compose" "${compose_args[@]}" "$@")
+    return $?
+  fi
+
   docker compose "${compose_args[@]}" "$@"
 }
 
@@ -815,6 +837,11 @@ validate_compose_project_names() {
     identity="$(project_identity "$compose_file")"
     compose_path="$TARGET_DIR/${compose_file#./}"
     if ! compose_name="$(run_compose "$compose_file" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
+      if [[ "$COMPOSE_WRAPPERS" == true ]] && { [[ -e "${compose_file%/*}/.container-watch-compose" ]] || [[ -L "${compose_file%/*}/.container-watch-compose" ]]; }; then
+        run_compose "$compose_file" config --format json >/dev/null || true
+        log_error "Unable to resolve Docker Compose project name using wrapper for $identity" >&2
+        return 1
+      fi
       if skip_invalid_project "$compose_file"; then
         continue
       else
@@ -826,6 +853,11 @@ validate_compose_project_names() {
       return 1
     fi
     if ! deployment_name="$(cd "${compose_file%/*}" && run_compose "$compose_path" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
+      if [[ "$COMPOSE_WRAPPERS" == true ]] && { [[ -e "${compose_file%/*}/.container-watch-compose" ]] || [[ -L "${compose_file%/*}/.container-watch-compose" ]]; }; then
+        (cd "${compose_file%/*}" && run_compose "$compose_path" config --format json >/dev/null) || true
+        log_error "Unable to resolve deployment Compose project name using wrapper for $identity" >&2
+        return 1
+      fi
       if skip_invalid_project "$compose_file"; then
         continue
       else
