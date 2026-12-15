@@ -122,6 +122,9 @@ grep -Fq 'Skipping project project (no running containers' "$wrapper_fixture/out
 : > "$CW_TEST_WRAPPER_LOG"
 bash "$script" --enable-compose-wrappers --dry-run --force-all --check-images --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1 || fail 'stopped wrapper blocked dry run'
 if grep -Fq 'project-secret' "$CW_TEST_WRAPPER_LOG"; then fail 'dry run executed the stopped wrapper'; fi
+: > "$CW_TEST_DOCKER_LOG"
+bash "$script" --dry-run --force-all --check-images --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1 || fail 'stopped unwrapped project blocked dry run'
+if grep -Fq '/project/compose' "$CW_TEST_DOCKER_LOG"; then fail 'stopped unwrapped project was inspected through Compose'; fi
 export CW_TEST_FAIL_DOCKER_PS=true
 if bash "$script" --enable-compose-wrappers --dry-run --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1; then fail 'Docker lookup failure skipped stopped project'; fi
 unset CW_TEST_FAIL_DOCKER_PS
@@ -506,6 +509,12 @@ run_watch "$work/retry" || fail 'stopped pending retry returned an error'
 [[ "$(up_count)" == 1 ]] || fail 'stopped pending project was retried'
 pending_count="$(find "$work/retry/target/.git/container-watch" -name '*.pending' | wc -l)"
 [[ "$pending_count" == 1 ]] || fail 'stopped project lost its pending retry'
+export CW_TEST_LABEL_OVERRIDE_RUNNING=true
+run_watch "$work/retry" || fail 'project stopping after label lookup returned an error'
+[[ "$(up_count)" == 1 ]] || fail 'pending retry deployed after project stopped'
+pending_count="$(find "$work/retry/target/.git/container-watch" -name '*.pending' | wc -l)"
+[[ "$pending_count" == 1 ]] || fail 'project stopping after label lookup lost its pending retry'
+unset CW_TEST_LABEL_OVERRIDE_RUNNING
 rm "$CW_TEST_NO_RUNNING_FILE"
 run_watch "$work/retry" || fail 'retry after project restart returned an error'
 [[ "$(up_count)" == 2 ]] || fail 'failed deployment was not retried'

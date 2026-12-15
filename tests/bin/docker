@@ -17,7 +17,7 @@ fi
 if [[ "$1" == ps ]]; then
   if [[ "${CW_TEST_FAIL_DOCKER_PS:-}" == true ]]; then exit 1; fi
   if [[ "${CW_TEST_MISSING_LABELS:-}" == true ]]; then printf '\t\n'; exit 0; fi
-  if [[ -e "${CW_TEST_NO_RUNNING_FILE:-/nonexistent}" ]]; then exit 0; fi
+  if [[ -e "${CW_TEST_NO_RUNNING_FILE:-/nonexistent}" && "${CW_TEST_LABEL_OVERRIDE_RUNNING:-}" != true ]]; then exit 0; fi
   while IFS= read -r -d '' compose_file; do
     label_project="${compose_file%/*}"
     label_project="${label_project#./}"
