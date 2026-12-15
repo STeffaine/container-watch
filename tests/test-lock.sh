@@ -21,6 +21,7 @@ fail() {
 script="$test_dir/../container-watch.sh"
 mkdir "$work/bin" "$work/home" "$work/other"
 export HOME="$work/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export CONTAINER_WATCH_REPO="$work/missing-self-update.git"
 export CW_TEST_DOCKER_LOG="$work/docker.log"
 CW_REAL_GIT="$(command -v git)"
 CW_TEST_REAL_FIND="$(command -v find)"

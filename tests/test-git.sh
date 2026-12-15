@@ -9,6 +9,7 @@ cd "$work"
 export HOME="$work/home"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
+export CONTAINER_WATCH_REPO="$work/missing-self-update.git"
 export CW_TEST_DOCKER_LOG="$work/docker.log"
 CW_REAL_GIT="$(command -v git)"
 CW_TEST_REAL_FIND="$(command -v find)"
@@ -82,11 +83,62 @@ head_commit() {
 }
 
 new_fixture default-no-self-update
+cp "$script" "$fixture/author/container-watch.sh"
+git -C "$fixture/author" add container-watch.sh
+git -C "$fixture/author" commit --quiet -m 'add upstream script'
+git -C "$fixture/author" push --quiet
 export CW_TEST_GIT_CLONE_LOG="$work/self-update-clones.log"
-run_watch --quiet || fail 'default run failed'
-[[ ! -s "$CW_TEST_GIT_CLONE_LOG" ]] || fail 'default run attempted to clone for self-update'
+script_before="$(git hash-object "$script")"
+run_watch --quiet --self-update-repo "$fixture/remote.git" || fail 'default run failed'
+grep -q 'git clone' "$CW_TEST_GIT_CLONE_LOG" || fail 'default run did not check for script updates'
+if grep -q 'A script update is available' "$work/output.log"; then fail 'unchanged script reported an update'; fi
+printf '\n# upstream update\n' >> "$fixture/author/container-watch.sh"
+git -C "$fixture/author" commit --quiet -am 'update upstream script'
+git -C "$fixture/author" push --quiet
+run_watch --quiet --self-update-repo "$fixture/remote.git" || fail 'update check failed'
+grep -q 'A script update is available; run with --self-update' "$work/output.log" || fail 'available update was not reported'
+[[ "$(git hash-object "$script")" == "$script_before" ]] || fail 'update check changed the script'
+: > "$CW_TEST_GIT_CLONE_LOG"
+run_watch --quiet --dry-run --self-update-repo "$fixture/remote.git" || fail 'dry run update check failed'
+[[ ! -s "$CW_TEST_GIT_CLONE_LOG" ]] || fail 'dry run attempted to check for script updates'
+cp "$script" "$work/self-update-copy.sh"
+bash "$work/self-update-copy.sh" --quiet --force-run --target "$fixture/target" --self-update --self-update-repo "$fixture/remote.git" > "$work/output.log" 2>&1 || fail 'explicit self-update failed'
+[[ "$(git hash-object "$work/self-update-copy.sh")" == "$(git hash-object "$fixture/author/container-watch.sh")" ]] || fail 'explicit self-update did not replace the script'
 unset CW_TEST_GIT_CLONE_LOG
-printf 'PASS: self-update is disabled by default\n'
+printf 'PASS: update availability is reported without replacing the script\n'
+
+new_fixture script-in-target
+cp "$script" "$fixture/author/container-watch.sh"
+git -C "$fixture/author" add container-watch.sh
+git -C "$fixture/author" commit --quiet -m 'add script'
+git -C "$fixture/author" push --quiet
+git -C "$fixture/target" pull --quiet
+remote_change
+bash "$fixture/target/container-watch.sh" --quiet --force-run --target "$fixture/target" > "$work/output.log" 2>&1 || fail 'unchanged script blocked synchronization'
+[[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'unchanged script prevented fast-forward'
+printf '\n# upstream change\n' >> "$fixture/author/container-watch.sh"
+git -C "$fixture/author" commit --quiet -am 'update script'
+git -C "$fixture/author" push --quiet
+before="$(head_commit)"
+script_before="$(git -C "$fixture/target" hash-object container-watch.sh)"
+if bash "$fixture/target/container-watch.sh" --quiet --force-run --target "$fixture/target" > "$work/output.log" 2>&1; then
+  fail 'synchronization updated the running script without authorization'
+fi
+[[ "$(head_commit)" == "$before" ]] || fail 'script protection changed HEAD'
+[[ "$(git -C "$fixture/target" hash-object container-watch.sh)" == "$script_before" ]] || fail 'script protection changed the running script'
+grep -q 'Git synchronization would update the running script' "$work/output.log" || fail 'script protection was not explained'
+local_change
+before="$(head_commit)"
+if bash "$fixture/target/container-watch.sh" --quiet --force-run --force-reset --target "$fixture/target" > "$work/output.log" 2>&1; then
+  fail 'reset updated the running script without authorization'
+fi
+[[ "$(head_commit)" == "$before" ]] || fail 'script protection allowed reset to change HEAD'
+[[ "$(git -C "$fixture/target" hash-object container-watch.sh)" == "$script_before" ]] || fail 'reset changed the running script'
+grep -q 'Git synchronization would update the running script' "$work/output.log" || fail 'reset script protection was not explained'
+bash "$fixture/target/container-watch.sh" --quiet --force-run --force-reset --self-update --self-update-repo "$fixture/missing.git" --target "$fixture/target" > "$work/output.log" 2>&1 || fail 'explicit self-update did not allow reset'
+[[ "$(head_commit)" == "$(git -C "$fixture/author" rev-parse HEAD)" ]] || fail 'explicit self-update did not synchronize HEAD'
+[[ "$(git -C "$fixture/target" hash-object container-watch.sh)" != "$script_before" ]] || fail 'explicit self-update did not allow script change'
+printf 'PASS: target synchronization preserves the running script by default\n'
 
 new_fixture dry-run-divergence
 local_change

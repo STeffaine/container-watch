@@ -59,7 +59,7 @@ Options:
   -p, --prune-images : Prune dangling images across the Docker daemon after successful update and image checks
   -t, --target DIR : Specifies the target directory to operate in (defaults to current directory)
   -v, --version : Shows script version and exits
-  --self-update : Replace this script with the upstream copy when its content differs (disabled by default)
+  --self-update : Replace this script with the upstream copy when its content differs (default: report only)
   --self-update-repo URL : Git repository to update from (default: $SELF_UPDATE_REPO; or set CONTAINER_WATCH_REPO)
   --self-update-ref REF : Branch or tag to update from (default: the repository's default branch)
   --force-reset : Reset a clean checkout to its upstream when branches have diverged (discards local commits)
@@ -305,18 +305,19 @@ self_update() {
   local script_path tmp_dir upstream_file local_hash upstream_hash new_file prompt
   local -a clone_args=(--quiet --depth 1)
 
-  [[ "$SELF_UPDATE" == true ]] || return 0
   if [[ "${CW_SELF_UPDATED:-}" == 1 ]]; then
     return 0
   fi
   script_path="$(readlink -f "${BASH_SOURCE[0]}")"
   if [[ "$DRY_RUN" == true ]]; then
-    log_info "Dry run: would check $SELF_UPDATE_REPO for a newer $(basename "$script_path")"
+    if [[ "$SELF_UPDATE" == true ]]; then
+      log_info "Dry run: would check $SELF_UPDATE_REPO for a newer $(basename "$script_path")"
+    fi
     return 0
   fi
   [[ -n "$SELF_UPDATE_REF" ]] && clone_args+=(--branch "$SELF_UPDATE_REF")
   prompt="${GIT_TERMINAL_PROMPT:-1}"
-  [[ "$QUIET" == true ]] && prompt=0
+  [[ "$QUIET" == true || "$SELF_UPDATE" != true ]] && prompt=0
   tmp_dir="$(mktemp -d)" || { log_warn "Self-update skipped: cannot create temp directory"; return 0; }
 
   if ! GIT_TERMINAL_PROMPT="$prompt" git clone "${clone_args[@]}" -- "$SELF_UPDATE_REPO" "$tmp_dir" 2>/dev/null; then
@@ -333,11 +334,16 @@ self_update() {
   local_hash="$(git hash-object -- "$script_path")"
   upstream_hash="$(git hash-object -- "$upstream_file")"
   if [[ "$local_hash" == "$upstream_hash" ]]; then
-    log_info "Script is up to date (${local_hash:0:12})"
+    [[ "$SELF_UPDATE" == true ]] && log_info "Script is up to date (${local_hash:0:12})"
     rm -rf "$tmp_dir"
     return 0
   fi
 
+  if [[ "$SELF_UPDATE" != true ]]; then
+    log_info "A script update is available; run with --self-update to install it"
+    rm -rf "$tmp_dir"
+    return 0
+  fi
   log_info "Updating script ${local_hash:0:12} -> ${upstream_hash:0:12}"
   if ! new_file="$(mktemp "$(dirname "$script_path")/.container-watch.XXXXXX")" ||
     ! cp -- "$upstream_file" "$new_file" ||
@@ -351,6 +357,29 @@ self_update() {
   rm -rf "$tmp_dir"
   export CW_SELF_UPDATED=1
   exec bash "$script_path" "${ORIGINAL_ARGS[@]}"
+}
+
+protect_running_script() {
+  local target_commit="$1" repo_root script_path script_relative status
+  [[ "$SELF_UPDATE" == true ]] && return 0
+  repo_root="$(git rev-parse --show-toplevel)" || return 1
+  repo_root="$(readlink -f "$repo_root")" || return 1
+  script_path="$(readlink -f "${BASH_SOURCE[0]}")" || return 1
+  case "$script_path" in
+    "$repo_root"/*) script_relative="${script_path#"$repo_root"/}" ;;
+    *) return 0 ;;
+  esac
+  if git diff --quiet --no-ext-diff HEAD "$target_commit" -- "$script_relative"; then
+    return 0
+  else
+    status=$?
+  fi
+  if [[ "$status" -ne 1 ]]; then
+    log_error "Cannot determine whether Git synchronization would update the running script"
+  else
+    log_error "Git synchronization would update the running script; use --self-update or run a copy outside the target checkout"
+  fi
+  return 1
 }
 
 sync_git() {
@@ -439,6 +468,7 @@ sync_git() {
         log_error "Index contains assume-unchanged or skip-worktree entries; inspect them before resetting"
         return 1
       fi
+      protect_running_script "$upstream_commit" || return 1
       if ! git reset --no-recurse-submodules --hard "$upstream_commit"; then
         log_error "Reset to $upstream_commit failed; inspect the worktree and Git state"
         return 1
@@ -455,6 +485,7 @@ sync_git() {
     pull_target="$(sed -n "${COMMIT_STEP}p" <<< "$pending_commits")"
     [[ -n "$pull_target" ]] || pull_target="$upstream_commit"
   fi
+  protect_running_script "$pull_target" || return 1
   if ! git pull --ff-only . "$pull_target"; then
     log_error "Failed to pull $upstream; no reset was attempted. Resolve the Git error and retry"
     return 1

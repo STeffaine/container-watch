@@ -14,6 +14,7 @@ work="$(mktemp -d)"
 script="$test_dir/../container-watch.sh"
 cd "$work"
 unset COMPOSE_PROJECT_NAME
+export CONTAINER_WATCH_REPO="$work/missing-self-update.git"
 export CW_TEST_PROJECT_NAME="containerwatchtest${BASHPID}${RANDOM}"
 export PATH="$test_dir/integration-bin:$PATH"
 compose_file="$work/target/project/compose.yml"

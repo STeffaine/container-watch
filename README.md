@@ -69,6 +69,8 @@ The primary file must be exactly one of `compose.yaml`, `compose.yml`, `docker-c
 
 Quote paths containing spaces. Use `./` for a relative target path beginning with `-`.
 
+Normal runs check the configured self-update repository and report when its script differs; they do not replace the script unless `--self-update` is passed. This check uses the network, but dry runs do not. If the running script is tracked in the target checkout, synchronization stops before a pull or reset that would change it. Run a copy outside that checkout or pass `--self-update` to allow the change.
+
 ## Updates and Recovery
 
 On the first run, the checkout's commit before the pull is the baseline. Later runs compare each project with its last successful checkpoint. Only services already running are selected; stopped services and dependencies are not started automatically. Failed updates remain pending and retain their selected services, replica counts, and forced-recreation setting for the next run. If a project has no running containers, its retry remains pending until it is started again. If a project update fails, checkpoints for projects already processed are retained, so successful deployments are not repeated. Otherwise, checkpoints advance after requested image checks and pruning succeed.

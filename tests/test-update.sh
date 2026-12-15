@@ -24,6 +24,7 @@ export CW_TEST_REPLICAS=1
 export CW_TEST_STARTING_ONCE_FILE="$work/starting-once"
 export GIT_CONFIG_NOSYSTEM=1
 export HOME="$work/home"
+export CONTAINER_WATCH_REPO="$work/missing-self-update.git"
 mkdir "$HOME"
 
 fail() {
