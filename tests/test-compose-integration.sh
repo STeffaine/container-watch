@@ -16,9 +16,12 @@ cd "$work"
 unset COMPOSE_PROJECT_NAME
 export CONTAINER_WATCH_REPO="$work/missing-self-update.git"
 export CW_TEST_PROJECT_NAME="containerwatchtest${BASHPID}${RANDOM}"
+test_image="containerwatchtest${BASHPID}${RANDOM}:latest"
 export PATH="$test_dir/integration-bin:$PATH"
 compose_file="$work/target/project/compose.yml"
 override_file="$work/target/project/compose.override.yml"
+removed_compose_file="$work/target/removed/project/compose.yml"
+removed_container_id=''
 real_compose() {
   "$CW_TEST_REAL_DOCKER" compose -f "$compose_file" -f "$override_file" "$@"
 }
@@ -26,6 +29,10 @@ cleanup() {
   if [[ -f "$compose_file" ]]; then
     real_compose down --remove-orphans >/dev/null 2>&1 || true
   fi
+  if [[ -n "$removed_container_id" ]]; then
+    "$CW_TEST_REAL_DOCKER" rm -f "$removed_container_id" >/dev/null 2>&1 || true
+  fi
+  "$CW_TEST_REAL_DOCKER" image rm "$test_image" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -77,6 +84,7 @@ git clone --quiet "$work/origin.git" "$work/author" 2>/dev/null
 git -C "$work/author" config user.name 'Container Watch Test'
 git -C "$work/author" config user.email test@example.invalid
 mkdir "$work/author/project"
+"$CW_TEST_REAL_DOCKER" image tag busybox:latest "$test_image"
 write_compose initial healthy
 printf 'shared settings\n' > "$work/author/project/.container-watch-paths"
 printf 'initial\n' > "$work/author/shared settings"
@@ -192,6 +200,15 @@ bash "$script" --quiet --force-run --force-all --depth 2 --target "$work/target"
 grep -q 'Skipping project collision/project (no running containers' "$work/output.log" || fail 'stopped project was not reported'
 [[ "$(real_compose ps -q app | xargs)" == "$before_collision" ]] || fail 'stopped project modified the existing replicas'
 printf 'PASS: stopped project leaves running Compose replicas untouched\n'
+
+mkdir -p "${removed_compose_file%/*}"
+printf 'name: %s-removed\nservices:\n  app:\n    image: busybox:latest\n    command: sleep 3600\n' "$CW_TEST_PROJECT_NAME" > "$removed_compose_file"
+"$CW_TEST_REAL_DOCKER" compose -f "$removed_compose_file" up -d --pull never app >/dev/null
+removed_container_id="$("$CW_TEST_REAL_DOCKER" compose -f "$removed_compose_file" ps -q app)"
+printf 'name: %s-removed\nservices:\n  remaining:\n    image: busybox:latest\n    command: sleep 3600\n' "$CW_TEST_PROJECT_NAME" > "$removed_compose_file"
+run_watch || fail 'removed-service project blocked real Compose run'
+[[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{.State.Running}}' "$removed_container_id")" == true ]] || fail 'removed service container was stopped or deleted'
+printf 'PASS: removed Compose services leave existing containers untouched\n'
 
 prune_container="$("$CW_TEST_REAL_DOCKER" create busybox:latest /bin/true)"
 prune_image="$("$CW_TEST_REAL_DOCKER" commit "$prune_container")"
