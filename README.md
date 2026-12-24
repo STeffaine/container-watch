@@ -1,154 +1,220 @@
 # container-watch
 
-Automatically update running Docker Compose projects when their Git-tracked files change. Each project lives in a directory with one primary Compose file.
+`container-watch.sh` automatically updates running Docker Compose projects when their Git-tracked files change.
 
 ## Requirements
 
-- Bash, Git, `jq`, and `flock`
+- Bash
+- Git
 - Docker with the Compose plugin
+- `jq`
+- `flock`
 - A Git worktree with a configured upstream
 
 ## Installation
 
-Download the latest script from the `main` branch and make it executable:
+Download the script and make it executable:
 
 ```bash
-curl -fL -o container-watch.sh https://raw.githubusercontent.com/steffaine/container-watch/main/container-watch.sh && chmod +x container-watch.sh
+curl -fL -o container-watch.sh \
+  https://raw.githubusercontent.com/steffaine/container-watch/main/container-watch.sh
+chmod +x container-watch.sh
 ```
 
-This overwrites any existing `container-watch.sh` in the current directory.
+This replaces an existing `container-watch.sh` in the current directory.
 
-## Usage
-
-Run from the target directory, with permission to access Docker and the Git repository:
+## Quick start
 
 ```bash
+# Watch and update projects
 ./container-watch.sh
+
+# Preview without changing state
 ./container-watch.sh --dry-run
+
+# Check running container images
 ./container-watch.sh --check-images
 ```
 
-By default, projects are discovered one directory below the target:
+## Project discovery
+
+By default, container-watch searches one directory below the target. The target itself is project `.`:
 
 ```text
-.
-├── project1
+target/
+├── project1/
 │   ├── compose.yaml
 │   └── compose.override.yaml
-└── project2
+└── project2/
     └── docker-compose.yml
 ```
 
-The primary file must be exactly one of `compose.yaml`, `compose.yml`, `docker-compose.yaml`, or `docker-compose.yml`. An optional override must match its name and extension, for example `compose.override.yaml`. Conflicting, mismatched, or orphaned files cause discovery to fail; arbitrary additional Compose files are not supported.
+Supported primary files are:
 
-## Options
+- `compose.yaml`
+- `compose.yml`
+- `docker-compose.yaml`
+- `docker-compose.yml`
 
-| Option | Description |
+A directory may contain one primary file and its matching override:
+
+- `compose.override.yaml` for `compose.yaml`
+- `compose.override.yml` for `compose.yml`
+- `docker-compose.override.yaml` for `docker-compose.yaml`
+- `docker-compose.override.yml` for `docker-compose.yml`
+
+Discovery fails for multiple primary files, mismatched or orphaned overrides, and conflicting override files.
+
+Project IDs are target-relative paths, such as `team/project`. Use `./project` to distinguish a project directly below the target from a nested project with the same directory name.
+
+## CLI reference
+
+Use `./container-watch.sh [OPTION]...`.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `-t, --target DIR` | Operate in `DIR` instead of the current directory. Relative paths resolve from the invocation directory. | Current directory |
+| `-d, --depth N` | Search up to `N` directory levels below the target. `0` searches the target itself. | `1` |
+| `-c, --commit-step N` | Pull and deploy at most `N` upstream commits at a time, oldest first. `0` advances to the latest commit. | `0` |
+| `-n, --dry-run` | Preview Git synchronization and project actions without changing state or contacting remotes and registries. | Disabled |
+| `-q, --quiet` | Disable prompts and Git credential prompts. Image mismatches are redeployed automatically. Logs remain enabled. | Disabled |
+| `-f, --force-run` | Bypass the target-directory lock. | Disabled |
+| `-a, --force-all` | Recreate running services in every non-ignored project, even when unchanged. | Disabled |
+| `--force-reset` | Reset a clean diverged checkout to upstream, discarding divergent local commits. | Disabled |
+| `-i, --check-images` | Compare running replicas with the images configured in Compose and offer redeployment. | Disabled |
+| `--check-all-image-ids` | With `--check-images`, pull and compare image IDs for pinned tags as well as `latest`. | Disabled |
+| `--ignore-images IMG...` | Skip matching image references during image checks. May be repeated. | None |
+| `--ignore-project PROJ...` | Skip matching target-relative paths or unique directory names. May be repeated. | None |
+| `--include-project PROJ...` | Process only matching target-relative paths or unique directory names. May be repeated. | None |
+| `-p, --prune-images` | Prune dangling Docker images after successful updates and checks. | Disabled |
+| `--enable-compose-wrappers` | Allow trusted project Compose wrappers. | Disabled |
+| `--health-timeout N` | Wait up to `N` seconds for selected replicas to become ready. `0` performs one check. | `60` |
+| `--health-interval N` | Wait `N` seconds between readiness checks. | `2` |
+| `--self-update` | Replace the running script with the upstream copy and rerun using the same arguments. | Disabled |
+| `--self-update-repo URL` | Set the self-update repository. | `https://github.com/steffaine/container-watch.git` or `CONTAINER_WATCH_REPO` |
+| `--self-update-ref REF` | Set the self-update branch or tag. | Repository default branch |
+| `-v, --version` | Print the script version. | - |
+| `-h, --help` | Print command help. | - |
+
+Argument rules:
+
+- Quote paths or project names containing spaces.
+- Use `./project` for a relative project path beginning with `-`.
+- Exclusions take precedence over inclusions.
+- A bare directory name works with project filters only when it is unique.
+- `--health-interval` must be positive.
+- `--depth` accepts `0` through `2147483646`.
+
+## Updates
+
+The script synchronizes the checkout, discovers running projects, and updates only services that are already running. It does not automatically start stopped services or dependencies, and it does not remove new or stopped services.
+
+Before the first successful deployment, each project's checkpoint starts at the checkout commit used for that run. Later updates compare the project checkpoint with `HEAD`. Shared-path declarations can extend this check.
+
+### Update behavior
+
+| Behavior | Result |
 | --- | --- |
-| `--target DIR`, `-t` | Target directory (default: current directory). Relative paths resolve from the invocation directory. |
-| `--depth N`, `-d` | Search up to N levels below the target (default: 1; 0 searches the target itself; maximum: 2147483646). |
-| `--dry-run`, `-n` | Preview actions without changing Git, Docker, or deployment state. |
-| `--enable-compose-wrappers` | Allow per-project Compose-file and `.container-watch-compose` wrappers. |
-| `--force-all`, `-a` | Recreate running services in all non-ignored projects, even if unchanged. May cause downtime. |
-| `--force-run`, `-f` | Bypass the lock; concurrent runs can conflict. |
-| `--force-reset` | Reset a clean checkout to its upstream when histories diverge, discarding local commits. |
-| `--quiet`, `-q` | Disable prompts and Git terminal credential prompts; automatically redeploy image mismatches. Output remains enabled. |
-| `--check-images`, `-i` | Check running replicas for image mismatches and offer to redeploy. |
-| `--check-all-image-ids` | With `--check-images`, pull and compare image IDs for all tags, not just `latest`. |
-| `--ignore-images IMG...` | Exclude image references from image checks. |
-| `--ignore-project PROJ...` | Exclude target-relative project paths or unique directory names from updates and checks. |
-| `--include-project PROJ...` | Include only target-relative project paths or unique directory names in updates and checks. |
-| `--prune-images`, `-p` | Prune dangling images across the Docker daemon after successful updates and checks, including on no-change runs. |
-| `--health-timeout N` | Seconds to wait for selected replicas to be ready (default: 60; 0 checks once). |
-| `--health-interval N` | Seconds between readiness checks (default: 2; must be positive). |
-| `--self-update` | Replace the script with the upstream copy when its content differs, then rerun with the same arguments. Local edits are overwritten; failures only warn. |
-| `--self-update-repo URL` | Self-update repository (default: `https://github.com/steffaine/container-watch.git`, or `CONTAINER_WATCH_REPO`). |
-| `--self-update-ref REF` | Self-update branch or tag (default: repository's default branch). |
-| `--version`, `-v` | Print the script version. |
-| `--help`, `-h` | Show available options. |
+| Changed project | Pulls and redeploys only selected running services with preserved replica counts. |
+| Failed update | Leaves a pending retry and preserves selected services, replica counts, and forced recreation. |
+| Pending service removed | Skips that service and leaves its containers untouched. |
+| Project removed | Reports it and leaves containers, volumes, and pending state untouched. |
+| Project has no running containers | Skips it; pending state remains for a later run. |
+| `--force-all` | Adds Compose `--force-recreate` to selected running services. |
 
-Quote paths containing spaces. Use `./` for a relative target path beginning with `-`.
+Checkpoints advance after updates, image checks, and pruning succeed. If one project fails, checkpoints already committed for earlier successful projects remain valid.
 
-Normal runs check the configured self-update repository and report when its script differs; they do not replace the script unless `--self-update` is passed. This check uses the network, but dry runs do not. If the running script is tracked in the target checkout, synchronization stops before a pull or reset that would change it. Run a copy outside that checkout or pass `--self-update` to allow the change.
+After deployment, container-watch waits for each selected replica to be running. Containers with health checks must also report healthy. Readiness failure does not roll back the deployment.
 
-## Updates and Recovery
+## Compose options
 
-On the first run, the checkout's commit before the pull is the baseline. Later runs compare each project with its last successful checkpoint. Only services already running are selected; stopped services and dependencies are not started automatically. Failed updates remain pending and retain their selected services, replica counts, and forced-recreation setting for the next run. If a project has no running containers, its retry remains pending until it is started again. If a project update fails, checkpoints for projects already processed are retained, so successful deployments are not repeated. Otherwise, checkpoints advance after requested image checks and pruning succeed.
-
-Removed services are skipped on retry, and removed projects are reported. Neither their containers nor volumes are automatically cleaned up. A project deleted before it was recorded in the project registry cannot be identified from older state alone.
-
-After deployment, all selected replicas must be running and, if they have health checks, healthy. A timeout fails the update without rolling it back. This checks container readiness, not application-level readiness.
-
-Image checks compare every running replica against the configured image; build-only services without a resolved image are skipped. Image-ID checks pull `latest` tags by default. In interactive mode, answer `y` to redeploy a mismatched project; `--quiet` redeploys automatically. Inspection and requested image-pull failures fail the run.
-
-### Compose Options
-
-Each project's `.env` can set Compose arguments for deployment:
+Set literal Compose arguments for each project in its `.env` file:
 
 ```dotenv
 CW_COMPOSE_UP_OPTIONS="--timeout '30' --pull always"
 CW_COMPOSE_DOWN_OPTIONS="--timeout 30"
 ```
 
-Set each variable at most once, at the beginning of a line with no spaces around `=`. Values are single-line argument lists, not shell commands: quotes group arguments, and backslashes escape characters outside single quotes. There is no variable expansion, command substitution, or comment syntax. Invalid quoting, empty individual arguments, and duplicate assignments are rejected. Compose also reads `.env`, so use syntax it accepts.
+| Variable | Meaning |
+| --- | --- |
+| `CW_COMPOSE_UP_OPTIONS` | Extra arguments passed to `docker compose up -d --no-deps`. |
+| `CW_COMPOSE_DOWN_OPTIONS` | Opt in to `docker compose down` before `up`; options such as `--volumes` may remove volumes. |
 
-A nonempty `CW_COMPOSE_DOWN_OPTIONS` opts in to `docker compose down`, which removes containers and networks; options such as `--volumes` also remove volumes. `--force-all` cannot be combined with `--no-recreate` in `CW_COMPOSE_UP_OPTIONS`.
+Rules:
 
-### Per-Project Compose Wrappers
+- Set each variable at most once.
+- Put assignments at the beginning of a line with no spaces around `=`.
+- Values are single-line argument lists, not shell commands.
+- Single quotes group text literally; double quotes group text; backslashes escape characters outside single quotes.
+- Empty arguments, invalid quoting, duplicate assignments, variable expansion, command substitution, and comment syntax are rejected.
+- Use `.env` syntax that Compose itself accepts.
+- `--force-all` cannot be combined with `--no-recreate` in `CW_COMPOSE_UP_OPTIONS`.
 
-For project-specific secret injection or global Compose options, set `x-container-watch.wrapper` in the primary Compose file and run with `--enable-compose-wrappers`:
+## Compose wrappers
+
+Wrappers are opt-in and execute project-controlled code. Enable them only for trusted repositories.
+
+Use a wrapper from the primary Compose file:
 
 ```yaml
 x-container-watch:
   wrapper: 'exec infisical run -- docker compose "$@"'
 ```
 
-The value is a nonempty Bash command executed from the project directory. Always forward `"$@"` to preserve arguments and the Compose exit status. Alternatively, create an executable named `.container-watch-compose` beside the primary Compose file. If both are present, the Compose-file wrapper takes precedence. Wrapper settings in override files are not used. Projects without a wrapper use `docker compose` as usual.
-
-Wrapper execution is opt-in because it runs arbitrary code from the project. Excluded and stopped projects' wrappers are not run; only enable wrappers for trusted repositories and wrappers. A Git update can change a tracked wrapper before it is executed.
-
-To find an inline wrapper, container-watch first runs unwrapped `docker compose config --no-interpolate --no-env-resolution --format json` on the primary file. Compose must be able to parse that file without the wrapper's injected environment; for example, an `include` path that depends on a secret may prevent bootstrapping. This requires a Compose version supporting those config options. An unresolvable bootstrap fails the run rather than silently skipping the wrapper.
-
-Container-watch runs the wrapper from the project directory and passes the complete Compose argument list, starting with absolute `-f` paths for the primary and optional override files. The wrapper must execute Compose with all of `"$@"`, preserve its exit status, and leave standard output for Compose output. It runs for inspection as well as pull, down, and up, but is not run for stopped projects. A wrapper that cannot execute, or whose configuration cannot be resolved, fails the run for a running project. Plain `docker` commands, such as image inspection and image-ID pulls, do not use the wrapper.
-
-For example, an Infisical wrapper:
+Or place an executable `.container-watch-compose` beside the primary Compose file:
 
 ```bash
 #!/usr/bin/env bash
 exec infisical run -- docker compose "$@"
 ```
 
-A SOPS wrapper using a project-relative encrypted file and disabling Compose's default environment file:
+Add `--enable-compose-wrappers` to enable either form. Inline wrappers take precedence over `.container-watch-compose`. Wrappers in override files are ignored.
+
+The wrapper:
+
+- Runs from the project directory.
+- Receives absolute `-f` paths for the primary and matching override files.
+- Must forward the complete `"$@"` argument list and preserve Compose's exit status.
+- Runs for pull, down, up, configuration, and image inspection.
+- Does not run plain Docker image commands or for stopped projects.
+
+Inline wrappers require Compose support for:
+
+```bash
+docker compose -f <primary-file> config \
+  --no-interpolate --no-env-resolution --format json
+```
+
+Container-watch bootstraps the wrapper configuration without interpolating the project environment. A wrapper or secret tool failure fails the run. Git updates can change a tracked wrapper before it executes.
+
+Dry runs execute wrappers for read-only inspection, so secret tools may still authenticate or contact external services.
+
+A SOPS wrapper using a project-relative encrypted file:
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 command='exec docker compose --env-file /dev/null'
 for argument in "$@"; do
-    quoted="${argument//\'/\'\"\'\"\'}"
-    command+=" '$quoted'"
+  quoted="${argument//\'/\'\"\'\"\'}"
+  command+=" '$quoted'"
 done
 exec sops exec-env secrets/production.yml "$command"
 ```
 
-Make the wrapper executable (`chmod +x project/.container-watch-compose`) and configure the secret tool's authentication for unattended runs. SOPS receives a shell command, so the example quotes each argument; do not concatenate unquoted arguments or secrets into it. Compose interpolation uses the injected environment, but container-watch still reads its own `CW_COMPOSE_*_OPTIONS` from the project's `.env` independently.
+The same wrapper can be placed inline in the primary Compose file:
 
-Dry runs execute wrappers for read-only inspection. Wrappers and secret tools may authenticate, contact external services, or have other side effects even in a dry run. Avoid printing secrets or resolved Compose configuration to logs.
-
-## Project Identity
-
-Projects are identified by their target-relative paths, such as `team/project`; the target itself is `.`. Paths are relative to the invocation directory by default, or to `--target` when specified. A bare directory name is accepted for `--include-project` and `--ignore-project` only when unique. Use `./project` to distinguish a project directly under the target from another with the same name. Both options accept multiple paths and can be repeated; exclusions take precedence over inclusions. Unmatched inclusions select no projects. Paths containing newlines are unsupported.
-
-```bash
-./container-watch.sh --depth 2 --include-project ./project team/other
-./container-watch.sh --depth 2 --ignore-project team/other
+```yaml
+x-container-watch:
+  wrapper: |
+    exec sops exec-env secrets/production.env "exec docker compose --env-file /dev/null$(printf ' %q' "$@")"
 ```
 
-Compose project names are separate from these paths. Before Docker actions, container-watch uses running containers' Compose labels to match each project by working directory or configuration file. Projects without matching running containers are skipped without resolving their configurations or running wrappers; their pending retries and checkpoints remain untouched. Docker lookup failures and running containers missing both identifying labels fail the run. Name validation checks running projects and fails on duplicate or inconsistent Compose names. When wrappers are enabled, excluded projects are not resolved because they may have a wrapper. A warning identifies each stopped or excluded project whose name collisions cannot be checked. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
+The `printf %q` form quotes forwarded Compose arguments for SOPS. Keep decryption keys outside the Compose file and configure SOPS authentication in the container-watch environment. Avoid logging secrets or resolved Compose configuration.
 
-## Shared Git Paths
+## Shared Git paths
 
-To watch files outside a project directory, commit `.container-watch-paths` next to its primary Compose file:
+To select a project when a change occurs outside its project directory, add `.container-watch-paths` beside the project's primary Compose file:
 
 ```text
 # Repository-root-relative paths
@@ -156,57 +222,102 @@ shared/config
 common files/app.env
 ```
 
-List one literal, case-sensitive file or directory path per line. Directories include tracked files recursively. Blank lines and lines beginning with `#` are ignored; spaces are preserved. Paths must be relative to the Git worktree root, without `./`, trailing slashes, empty components, `.` or `..`. Globs, paths beginning with `#`, and paths containing newlines are not supported.
+The declaration uses one literal, case-sensitive path per line:
 
-The declaration is read from the current commit. Only tracked changes between the project's checkpoint and current commit are considered, including additions and deletions. Uncommitted changes are ignored. Paths are matched as stored by Git, without resolving symlinks or following submodule contents.
+- Blank lines and lines beginning with `#` are ignored.
+- Spaces are preserved.
+- Directories include tracked files recursively.
+- Paths must be relative to the Git worktree root, without `./`, trailing slashes, `.` components, or `..` components.
+- Globs, paths beginning with `#`, and paths containing newlines are unsupported.
 
-Shared changes select a project for its normal update; they do not explicitly build images or guarantee a restart. Build inputs and bind-mounted configuration may require a separate build, image publication, or application restart.
+Declarations are read from `HEAD`. A shared change causes the normal project update but does not infer whether Compose should rebuild or restart an application. Tracked changes are compared at project checkpoints; uncommitted changes are ignored.
 
-## Dry Run and Locking
+## Image checks
 
-`--dry-run` previews updates, image-name mismatches, and requested pruning using the current checkout and locally cached upstream reference. It does not fetch, pull images, prompt, acquire the lock, or perform health checks. It cannot detect newer remote commits or image-ID drift, and a successful preview does not guarantee a successful run.
+`--check-images` checks every running replica of each running project:
 
-Normal runs take a nonblocking exclusive lock on the target directory itself, so no lock file is created or left behind. Runs with the same target cannot overlap; different targets have separate locks. Do not rename or replace the target directory during a run. The lock is advisory and does not protect against external Git or Docker changes. `--force-run` bypasses the lock and should be used only when operations are independently coordinated.
+- Build-only services without a resolved image are skipped.
+- `--ignore-images` skips matching configured image references.
+- Name mismatches show the expected and running images.
+- Image-ID drift checks `latest` tags by default.
+- `--check-all-image-ids` also checks pinned tags.
+- Interactive mode asks before redeployment.
+- `--quiet` redeploys mismatches automatically.
+- Inspection and required image-pull failures fail the run.
 
-## Git Synchronization
+Plain Docker image inspection and pulls do not use Compose wrappers.
 
-The script fetches the configured upstream and normally fast-forwards to it. Local-only commits are retained; fetch failures, pull failures, and unrelated histories stop the run without a reset.
+## Git synchronization
 
-When local and upstream histories diverge, the script reports the local commits that would be removed and asks before resetting. `--force-reset` skips the prompt; `--quiet` alone fails instead. A reset requires a clean worktree, including untracked and ignored files; assume-unchanged or skip-worktree entries also block reset. Back up local work first: no backup or `git clean` is performed, and submodule worktrees are not recursively reset.
+Normal runs fetch the configured upstream and fast-forward to it. Local-only commits are retained; divergent histories stop unless reset is explicitly authorized.
 
-Avoid concurrent Git changes. Quiet mode disables Git terminal credential prompts; configure SSH and credential helpers separately for unattended runs.
+When histories diverge, container-watch reports divergent local commits and requires one of:
 
-## Tests
+- Interactive confirmation
+- `--force-reset`
+- A clean checkout and a common Git ancestor
 
-Run the syntax, ShellCheck, CLI, Git, Docker test-double, and real Compose checks:
+`--quiet` does not replace the reset confirmation; use `--force-reset` for unattended reset behavior.
+
+A reset requires no tracked, untracked, or ignored changes and rejects assume-unchanged or skip-worktree entries. Container-watch does not back up local work or clean submodules. Submodule worktrees are not reset recursively.
+
+Normal runs take a nonblocking lock on the target directory. Different targets may run concurrently. `--force-run` bypasses the lock and must be independently coordinated.
+
+### Commit stepping
+
+Use `--commit-step N` to deploy upstream commits incrementally:
+
+```bash
+./container-watch.sh --commit-step 1
+```
+
+Each cycle pulls and deploys up to `N` commits, oldest first, until `HEAD` reaches upstream.
+
+### Dry runs
+
+Dry runs:
+
+- Use the current checkout and cached upstream reference.
+- Do not fetch, pull images, acquire the lock, prompt, or perform health checks.
+- Cannot predict remote commits or image-ID drift.
+- Execute wrappers for read-only inspection.
+
+## Self-update
+
+Normal runs check the configured self-update repository and warn when the script differs. They do not replace the script unless `--self-update` is passed.
+
+| Setting | Source |
+| --- | --- |
+| Repository | `--self-update-repo`, then `CONTAINER_WATCH_REPO`, then the default GitHub repository |
+| Ref | `--self-update-ref`, then the repository default branch |
+
+If the running script is tracked in the target checkout, synchronization stops before a pull or reset that would change it. Run a copy outside the checkout or use `--self-update`.
+
+## Compose project names
+
+Before Docker actions, container-watch matches running containers by Compose working-directory and configuration-file labels.
+
+- Projects without running containers are skipped.
+- Running containers must expose identifying Compose labels.
+- Compose names must be unique across discovered running projects.
+- Unique names are validated against the resolved Compose configuration.
+- Stopped or excluded projects that cannot be collision-checked produce warnings.
+- Projects outside the target are not part of this check.
+
+## Testing
+
+Run the complete syntax, ShellCheck, CLI, Git, Docker test-double, and real Compose suite:
 
 ```bash
 bash check.sh
 ```
 
-This requires Bash, ShellCheck, Git, `jq`, a Docker daemon, and the Docker Compose plugin. The real Compose integration is included automatically and skips if `busybox:latest` is not already available locally. To run the real Compose integration separately:
+It requires Bash, ShellCheck, Git, `jq`, Docker, and the Docker Compose plugin. The real Compose integration skips if `busybox:latest` is unavailable locally.
 
 ```bash
+# Compose integration only
 bash tests/test-compose-integration.sh
 ```
-
-The integration test requires a working Docker daemon and Compose plugin; it skips if `busybox:latest` is not already available locally.
-
-For manual testing, `tests/fixtures/compose/docker-compose.yml` provides two services, image interpolation, a health check, and an inline wrapper. Inspect it without starting containers:
-
-```bash
-docker compose -f tests/fixtures/compose/docker-compose.yml config
-```
-
-To try it with container-watch, start only `app` (leaving `worker` stopped), then inspect the project with wrappers enabled:
-
-```bash
-docker compose -f tests/fixtures/compose/docker-compose.yml up -d app
-./container-watch.sh --target tests/fixtures/compose --depth 0 --enable-compose-wrappers --dry-run
-docker compose -f tests/fixtures/compose/docker-compose.yml down
-```
-
-Set `CW_FIXTURE_PROJECT_NAME` to avoid a Compose project-name collision, or `CW_FIXTURE_APP_IMAGE` to test another image reference. Use the same values for each command.
 
 ## Contributing
 
