@@ -87,7 +87,7 @@ Use `./container-watch.sh [OPTION]...`.
 | `--ignore-project PROJ...` | Skip matching target-relative paths or unique directory names. May be repeated. | None |
 | `--include-project PROJ...` | Process only matching target-relative paths or unique directory names. May be repeated. | None |
 | `-p, --prune-images` | Prune dangling Docker images after successful updates and checks. | Disabled |
-| `--enable-compose-wrappers` | Allow trusted project Compose wrappers. | Disabled |
+| `--enable-compose-wrappers` | Allow trusted inline Compose wrappers (`x-container-watch.wrapper`). | Disabled |
 | `--health-timeout N` | Wait up to `N` seconds for selected replicas to become ready. `0` performs one check. | `60` |
 | `--health-interval N` | Wait `N` seconds between readiness checks. | `2` |
 | `--self-update` | Replace the running script with the upstream copy and rerun using the same arguments. | Disabled |
@@ -160,21 +160,14 @@ docker compose -f <primary-file> config \
 
 Wrappers are opt-in and execute project-controlled code. Enable them only for trusted repositories.
 
-Use a wrapper from the primary Compose file:
+Define the wrapper in the primary Compose file:
 
 ```yaml
 x-container-watch:
   wrapper: 'exec infisical run -- docker compose "$@"'
 ```
 
-Or place an executable `.container-watch-compose` beside the primary Compose file:
-
-```bash
-#!/usr/bin/env bash
-exec infisical run -- docker compose "$@"
-```
-
-Add `--enable-compose-wrappers` to enable either form. Inline wrappers take precedence over `.container-watch-compose`. Wrappers in override files are ignored.
+Add `--enable-compose-wrappers` to enable it. Wrappers in override files are ignored.
 
 The wrapper:
 
@@ -184,24 +177,11 @@ The wrapper:
 - Runs for pull, down, up, configuration, and image inspection.
 - Does not run plain Docker image commands or for stopped projects.
 
-Container-watch bootstraps the wrapper configuration without interpolating the project environment. A wrapper or secret tool failure fails the run. Git updates can change a tracked wrapper before it executes.
+Container-watch bootstraps the wrapper configuration without interpolating the project environment. A wrapper or secret tool failure fails the run. Git updates can change the tracked wrapper configuration before it executes.
 
 Dry runs execute wrappers for read-only inspection, so secret tools may still authenticate or contact external services.
 
 A SOPS wrapper using a project-relative encrypted file:
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-command='exec docker compose --env-file /dev/null'
-for argument in "$@"; do
-  quoted="${argument//\'/\'\"\'\"\'}"
-  command+=" '$quoted'"
-done
-exec sops exec-env secrets/production.yml "$command"
-```
-
-The same wrapper can be placed inline in the primary Compose file:
 
 ```yaml
 x-container-watch:
