@@ -17,11 +17,13 @@ unset COMPOSE_PROJECT_NAME
 export CONTAINER_WATCH_REPO="$work/missing-self-update.git"
 export CW_TEST_PROJECT_NAME="containerwatchtest${BASHPID}${RANDOM}"
 test_image="containerwatchtest${BASHPID}${RANDOM}:latest"
+drift_image="${test_image%:*}:drift"
 export PATH="$test_dir/integration-bin:$PATH"
 compose_file="$work/target/project/compose.yml"
 override_file="$work/target/project/compose.override.yml"
 removed_compose_file="$work/target/removed/project/compose.yml"
 removed_container_id=''
+drift_container_id=''
 real_compose() {
   "$CW_TEST_REAL_DOCKER" compose -f "$compose_file" -f "$override_file" "$@"
 }
@@ -32,7 +34,11 @@ cleanup() {
   if [[ -n "$removed_container_id" ]]; then
     "$CW_TEST_REAL_DOCKER" rm -f "$removed_container_id" >/dev/null 2>&1 || true
   fi
+  if [[ -n "$drift_container_id" ]]; then
+    "$CW_TEST_REAL_DOCKER" rm -f "$drift_container_id" >/dev/null 2>&1 || true
+  fi
   "$CW_TEST_REAL_DOCKER" image rm "$test_image" >/dev/null 2>&1 || true
+  "$CW_TEST_REAL_DOCKER" image rm "$drift_image" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -48,8 +54,13 @@ fail() {
 write_compose() {
   local revision="$1"
   local health="$2"
+  local image="${3:-}"
+  local pull_policy="${4:-}"
+  if [[ -z "$image" ]]; then image="\${CW_TEST_IMAGE:-busybox:latest}"; fi
   {
-    printf '%s\n' "name: \${CW_TEST_PROJECT_NAME}" 'services:' '  app:' "    image: \${CW_TEST_IMAGE:-busybox:latest}" '    command: sleep 3600' '    labels:' "      test.revision: $revision"
+    printf '%s\n' "name: \${CW_TEST_PROJECT_NAME}" 'services:' '  app:' "    image: $image"
+    if [[ -n "$pull_policy" ]]; then printf '    pull_policy: %s\n' "$pull_policy"; fi
+    printf '%s\n' '    command: sleep 3600' '    labels:' "      test.revision: $revision"
     if [[ "$health" == unhealthy ]]; then
       printf '%s\n' '    healthcheck:' '      test: ["CMD", "false"]' '      interval: 1s' '      timeout: 1s' '      retries: 1'
     fi
@@ -69,6 +80,10 @@ run_watch() {
 
 run_image_check() {
   bash "$script" --quiet --force-run --check-images --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1
+}
+
+run_image_id_check() {
+  bash "$script" --quiet --force-run --check-images --check-all-image-ids --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1
 }
 
 run_interactive_image_check() {
@@ -112,6 +127,30 @@ if grep -q '\[MISMATCH\]' "$work/output.log"; then
 fi
 rm "$work/target/.env" "$work/target/project/.env"
 printf 'PASS: image inspection uses the project .env context\n'
+printf 'CW_TEST_IMAGE=%s\n' "$test_image" > "$work/target/project/.env"
+run_image_check || fail 'image mismatch redeployment failed'
+mapfile -t container_ids < <(real_compose ps -q app)
+[[ ${#container_ids[@]} -eq 2 ]] || fail 'image mismatch redeployment did not preserve two replicas'
+for container_id in "${container_ids[@]}"; do
+  [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{.Config.Image}}' "$container_id")" == "$test_image" ]] || fail 'image mismatch did not redeploy with the configured image'
+done
+drift_container_id="$("$CW_TEST_REAL_DOCKER" create busybox:latest /bin/true)"
+"$CW_TEST_REAL_DOCKER" commit "$drift_container_id" "$drift_image" >/dev/null
+"$CW_TEST_REAL_DOCKER" rm "$drift_container_id" >/dev/null
+drift_container_id=''
+before_drift_ids="$(real_compose ps -q app | sort)"
+"$CW_TEST_REAL_DOCKER" image tag "$drift_image" "$test_image"
+run_image_id_check || fail 'image ID drift redeployment failed'
+mapfile -t container_ids < <(real_compose ps -q app)
+[[ ${#container_ids[@]} -eq 2 ]] || fail 'image ID drift redeployment did not preserve two replicas'
+[[ "$(printf '%s\n' "${container_ids[@]}" | sort)" != "$before_drift_ids" ]] || fail 'image ID drift did not recreate the running replicas'
+expected_image_id="$("$CW_TEST_REAL_DOCKER" image inspect --format '{{.Id}}' "$test_image")"
+for container_id in "${container_ids[@]}"; do
+  [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{.Image}}' "$container_id")" == "$expected_image_id" ]] || fail 'image ID drift did not deploy the updated image'
+done
+printf 'PASS: real image ID drift redeploys all running replicas\n'
+rm "$work/target/project/.env"
+printf 'PASS: real image mismatch redeploys all running replicas\n'
 mapfile -t container_ids < <(real_compose ps -q app)
 for container_id in "${container_ids[@]}"; do
   [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.override"}}' "$container_id")" == applied ]] || fail 'real Compose did not merge the selected override file'
@@ -178,6 +217,19 @@ for container_id in "${container_ids[@]}"; do
   [[ "$("$CW_TEST_REAL_DOCKER" inspect --format '{{index .Config.Labels "test.revision"}}' "$container_id")" == recovered ]] || fail 'pending deployment did not recover all replicas'
 done
 printf 'PASS: real Compose unhealthy deployment and recovery\n'
+
+failed_image="containerwatchmissing${BASHPID}${RANDOM}:latest"
+before_failed_deployment="$(real_compose ps -q app | sort)"
+write_compose deployment-failure healthy "$failed_image" never
+commit_change 'unavailable image'
+if run_watch; then
+  fail 'deployment with an unavailable image returned success'
+fi
+[[ "$(real_compose ps -q app | sort)" == "$before_failed_deployment" ]] || fail 'failed deployment replaced the running replicas'
+write_compose recovered healthy
+commit_change 'recover failed deployment'
+run_watch || fail 'recovery after failed deployment failed'
+printf 'PASS: real Compose deployment failure preserves replicas and retries successfully\n'
 
 printf '%s\n' 'x-container-watch:' '  up-options: ["--timeout", "3"]' '  down-options: ["--timeout", "3"]' '  wrapper: '\''exec docker compose "$@"'\''' >> "$work/author/project/compose.yml"
 printf '%s\n' 'x-container-watch:' '  down-options: ["--volumes"]' >> "$work/author/project/compose.override.yml"
