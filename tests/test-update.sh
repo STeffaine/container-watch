@@ -1141,3 +1141,14 @@ fi
 printf 'PASS: image and project exclusions\n'
 unset CW_TEST_IMAGE_MISMATCH_ID CW_TEST_IMAGE_ACTUAL CW_TEST_EXPECTED_IMAGE CW_TEST_DRIFT_CONTAINER_ID CW_TEST_DRIFT_CURRENT_ID
 export CW_TEST_REPLICAS=1
+
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_EXPECTED_IMAGE=example:v1
+export CW_TEST_DRIFT_CONTAINER_ID=container-id-1
+export CW_TEST_DRIFT_CURRENT_ID=image-pinned-old
+new_fixture check-all-image-ids
+run_image_check "$work/check-all-image-ids" '' --quiet --check-all-image-ids || fail 'pinned image ID check returned an error'
+grep -q $'\tpull example:v1' "$CW_TEST_DOCKER_LOG" || fail '--check-all-image-ids did not pull a pinned tag'
+[[ "$(up_count)" == 1 ]] || fail '--check-all-image-ids did not redeploy a drifted pinned image'
+unset CW_TEST_EXPECTED_IMAGE CW_TEST_DRIFT_CONTAINER_ID CW_TEST_DRIFT_CURRENT_ID
+printf 'PASS: --check-all-image-ids pulls pinned tags and redeploys drift\n'

@@ -178,13 +178,13 @@ Avoid concurrent Git changes. Quiet mode disables Git terminal credential prompt
 
 ## Tests
 
-Run the local syntax, ShellCheck, and Git/Docker test-double checks:
+Run the syntax, ShellCheck, CLI, Git, Docker test-double, and real Compose checks:
 
 ```bash
 bash check.sh
 ```
 
-This requires Bash, ShellCheck, Git, and `jq`, but not Docker. To also run the real Compose integration test:
+This requires Bash, ShellCheck, Git, `jq`, a Docker daemon, and the Docker Compose plugin. The real Compose integration is included automatically and skips if `busybox:latest` is not already available locally. To run the real Compose integration separately:
 
 ```bash
 bash tests/test-compose-integration.sh

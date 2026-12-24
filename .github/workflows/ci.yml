@@ -13,5 +13,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes shellcheck
+      - name: Prepare real Compose integration
+        run: docker pull busybox:latest
       - name: Run local checks
         run: bash check.sh

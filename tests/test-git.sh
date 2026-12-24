@@ -360,3 +360,27 @@ if run_watch --quiet --force-reset; then fail 'unrelated histories were reset'; 
 [[ "$(head_commit)" == "$before" ]] || fail 'unrelated histories changed HEAD'
 grep -q 'no common ancestor' "$work/output.log" || fail 'unrelated histories were not explained'
 printf 'PASS: unrelated histories never trigger reset\n'
+
+new_fixture commit-step
+printf 'one\n' > "$fixture/author/one"
+git -C "$fixture/author" add one
+git -C "$fixture/author" commit --quiet -m one
+git -C "$fixture/author" push --quiet
+printf 'two\n' > "$fixture/author/two"
+git -C "$fixture/author" add two
+git -C "$fixture/author" commit --quiet -m two
+git -C "$fixture/author" push --quiet
+initial="$(git -C "$fixture/target" rev-parse HEAD)"
+middle_commit="$(git -C "$fixture/author" rev-parse HEAD~1)"
+remote_commit="$(git -C "$fixture/author" rev-parse HEAD)"
+export CW_TEST_ADVANCE_REMOTE="$fixture/author"
+run_watch --quiet --commit-step 1 || fail 'commit-step run failed'
+unset CW_TEST_ADVANCE_REMOTE
+[[ "$(head_commit)" == "$remote_commit" ]] || fail 'commit-step did not reach the upstream commit'
+[[ "$(head_commit)" != "$initial" ]] || fail 'commit-step did not advance the checkout'
+if git -C "$fixture/target" merge-base --is-ancestor "$middle_commit" HEAD; then
+  :
+else
+  fail 'commit-step did not include both commits'
+fi
+printf 'PASS: commit-step advances upstream commits incrementally\n'

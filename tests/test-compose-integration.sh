@@ -68,6 +68,10 @@ run_interactive_image_check() {
   printf 'n\n' | bash "$script" --force-run --check-images --target "$work/target" > "$work/output.log" 2>&1
 }
 
+run_prune_check() {
+  bash "$script" --quiet --force-run --prune-images --health-timeout 8 --health-interval 1 --target "$work/target" > "$work/output.log" 2>&1
+}
+
 git init --quiet --bare "$work/origin.git"
 git clone --quiet "$work/origin.git" "$work/author" 2>/dev/null
 git -C "$work/author" config user.name 'Container Watch Test'
@@ -182,3 +186,13 @@ bash "$script" --quiet --force-run --force-all --depth 2 --target "$work/target"
 grep -q 'Skipping project collision/project (no running containers' "$work/output.log" || fail 'stopped project was not reported'
 [[ "$(real_compose ps -q app | xargs)" == "$before_collision" ]] || fail 'stopped project modified the existing replicas'
 printf 'PASS: stopped project leaves running Compose replicas untouched\n'
+
+prune_container="$("$CW_TEST_REAL_DOCKER" create busybox:latest /bin/true)"
+prune_image="$("$CW_TEST_REAL_DOCKER" commit "$prune_container")"
+"$CW_TEST_REAL_DOCKER" rm "$prune_container" >/dev/null
+"$CW_TEST_REAL_DOCKER" image inspect "$prune_image" >/dev/null 2>&1 || fail 'real dangling image fixture was not created'
+run_prune_check || fail 'real Docker prune check failed'
+if "$CW_TEST_REAL_DOCKER" image inspect "$prune_image" >/dev/null 2>&1; then
+  fail 'real Docker prune did not remove the dangling image'
+fi
+printf 'PASS: real Docker daemon pruning removes a dangling image\n'
