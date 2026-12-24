@@ -38,6 +38,7 @@ IGNORED_PROJECT_PATHS=()
 COMPOSE_FILES=()
 PENDING_CHECKPOINTS=()
 SKIPPED_STOPPED_PROJECTS=()
+declare -A COMPOSE_INLINE_WRAPPERS=()
 
 show_help() {
   cat <<EOF
@@ -49,7 +50,7 @@ Options:
   -f, --force-run : Forces the script to run even if another instance is detected (bypasses locking)
   -a, --force-all : Recreates running services in all non-ignored projects, regardless of changes
   -n, --dry-run : Preview actions without changing Git, Docker, or deployment state
-  --enable-compose-wrappers : Allow per-project .container-watch-compose executables
+  --enable-compose-wrappers : Allow per-project Compose-file and .container-watch-compose wrappers
   -c, --commit-step N : Pull and deploy N upstream commits at a time, oldest first, instead of jumping to the latest (default: 0 = all at once)
   -d, --depth N : Search project directories up to N levels below target (0-2147483646; default: 1)
   --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
@@ -784,6 +785,28 @@ discover_projects() {
   done
 }
 
+load_compose_wrapper() {
+  local compose_file="$1" absolute_dir config wrapper
+  absolute_dir="$(cd "${compose_file%/*}" && pwd -P)" || return 1
+  if ! config="$(cd "$absolute_dir" && docker compose -f "$absolute_dir/${compose_file##*/}" config --no-interpolate --no-env-resolution --format json)"; then
+    log_error "Unable to read Compose wrapper configuration for $compose_file without the wrapper" >&2
+    return 1
+  fi
+  if ! wrapper="$(jq -er '
+    if has("x-container-watch") | not then ""
+    elif (.["x-container-watch"] | type) != "object" then error("x-container-watch must be a mapping")
+    elif (.["x-container-watch"] | has("wrapper") | not) then ""
+    elif (.["x-container-watch"].wrapper | type) != "string" or
+         (.["x-container-watch"].wrapper | test("^\\s*$")) then
+      error("x-container-watch.wrapper must be a nonempty string")
+    else .["x-container-watch"].wrapper end
+  ' <<< "$config")"; then
+    log_error "Invalid Compose wrapper configuration in $compose_file" >&2
+    return 1
+  fi
+  COMPOSE_INLINE_WRAPPERS["$absolute_dir"]="$wrapper"
+}
+
 run_compose() {
   local compose_file="$1"
   shift
@@ -802,19 +825,26 @@ run_compose() {
     compose_args+=(-f "$override_file")
   fi
 
-  if [[ "$COMPOSE_WRAPPERS" == true ]] && { [[ -e "$compose_dir/.container-watch-compose" ]] || [[ -L "$compose_dir/.container-watch-compose" ]]; }; then
+  if [[ "$COMPOSE_WRAPPERS" == true ]]; then
     local absolute_dir
     absolute_dir="$(cd "$compose_dir" && pwd -P)" || return 1
-    if [[ ! -f "$absolute_dir/.container-watch-compose" || ! -x "$absolute_dir/.container-watch-compose" ]]; then
-      log_error "Compose wrapper is not an executable file: $absolute_dir/.container-watch-compose" >&2
-      return 1
+    if [[ -n "${COMPOSE_INLINE_WRAPPERS[$absolute_dir]:-}" ]] ||
+      [[ -e "$absolute_dir/.container-watch-compose" || -L "$absolute_dir/.container-watch-compose" ]]; then
+      compose_args=(-f "$absolute_dir/$compose_name")
+      if [[ -f "$override_file" ]]; then
+        compose_args+=(-f "$absolute_dir/${override_file##*/}")
+      fi
+      if [[ -n "${COMPOSE_INLINE_WRAPPERS[$absolute_dir]:-}" ]]; then
+        (cd "$absolute_dir" && bash -c "${COMPOSE_INLINE_WRAPPERS[$absolute_dir]}" container-watch-compose "${compose_args[@]}" "$@")
+      else
+        if [[ ! -f "$absolute_dir/.container-watch-compose" || ! -x "$absolute_dir/.container-watch-compose" ]]; then
+          log_error "Compose wrapper is not an executable file: $absolute_dir/.container-watch-compose" >&2
+          return 1
+        fi
+        (cd "$absolute_dir" && "$absolute_dir/.container-watch-compose" "${compose_args[@]}" "$@")
+      fi
+      return $?
     fi
-    compose_args=(-f "$absolute_dir/$compose_name")
-    if [[ -f "$override_file" ]]; then
-      compose_args+=(-f "$absolute_dir/${override_file##*/}")
-    fi
-    (cd "$absolute_dir" && "$absolute_dir/.container-watch-compose" "${compose_args[@]}" "$@")
-    return $?
   fi
 
   docker compose "${compose_args[@]}" "$@"
@@ -906,8 +936,7 @@ validate_compose_project_names() {
   fi
   for compose_file in "${COMPOSE_FILES[@]}"; do
     identity="$(project_identity "$compose_file")"
-    if [[ "$COMPOSE_WRAPPERS" == true ]] && array_contains "$identity" "${IGNORED_PROJECT_PATHS[@]}" &&
-      { [[ -e "${compose_file%/*}/.container-watch-compose" ]] || [[ -L "${compose_file%/*}/.container-watch-compose" ]]; }; then
+    if [[ "$COMPOSE_WRAPPERS" == true ]] && array_contains "$identity" "${IGNORED_PROJECT_PATHS[@]}"; then
       log_warn "Cannot check Compose name collisions involving excluded project $identity without running its wrapper" >&2
       continue
     fi
@@ -919,6 +948,9 @@ validate_compose_project_names() {
       log_warn "Skipping project $identity (no running containers; Compose name collisions cannot be checked)" >&2
       SKIPPED_STOPPED_PROJECTS+=("$compose_file")
       continue
+    fi
+    if [[ "$COMPOSE_WRAPPERS" == true ]]; then
+      load_compose_wrapper "$compose_file" || return 1
     fi
     compose_path="$TARGET_DIR/${compose_file#./}"
     if ! compose_name="$(run_compose "$compose_file" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
@@ -1623,6 +1655,7 @@ run_update_cycle() {
   IGNORED_PROJECT_PATHS=()
   SKIPPED_STOPPED_PROJECTS=()
   PENDING_CHECKPOINTS=()
+  COMPOSE_INLINE_WRAPPERS=()
   project_list="$(discover_projects)"
   if [[ -n "$project_list" ]]; then
     mapfile -t COMPOSE_FILES <<< "$project_list"

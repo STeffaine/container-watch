@@ -48,7 +48,7 @@ The primary file must be exactly one of `compose.yaml`, `compose.yml`, `docker-c
 | `--target DIR`, `-t` | Target directory (default: current directory). Relative paths resolve from the invocation directory. |
 | `--depth N`, `-d` | Search up to N levels below the target (default: 1; 0 searches the target itself; maximum: 2147483646). |
 | `--dry-run`, `-n` | Preview actions without changing Git, Docker, or deployment state. |
-| `--enable-compose-wrappers` | Allow per-project `.container-watch-compose` executables. |
+| `--enable-compose-wrappers` | Allow per-project Compose-file and `.container-watch-compose` wrappers. |
 | `--force-all`, `-a` | Recreate running services in all non-ignored projects, even if unchanged. May cause downtime. |
 | `--force-run`, `-f` | Bypass the lock; concurrent runs can conflict. |
 | `--force-reset` | Reset a clean checkout to its upstream when histories diverge, discarding local commits. |
@@ -96,9 +96,20 @@ A nonempty `CW_COMPOSE_DOWN_OPTIONS` opts in to `docker compose down`, which rem
 
 ### Per-Project Compose Wrappers
 
-For project-specific secret injection or global Compose options, create an executable named `.container-watch-compose` beside the project's primary Compose file and run with `--enable-compose-wrappers`. Projects without a wrapper use `docker compose` as usual. Excluded projects' wrappers are not run; only enable wrappers for trusted repositories and wrappers. A Git update can change a tracked wrapper before it is executed.
+For project-specific secret injection or global Compose options, set `x-container-watch.wrapper` in the primary Compose file and run with `--enable-compose-wrappers`:
 
-Container-watch runs the wrapper from the project directory and passes the complete Compose argument list, starting with absolute `-f` paths for the primary and optional override files. The wrapper must execute Compose with all of `"$@"`, preserve its exit status, and leave standard output for Compose output. It runs for inspection as well as pull, down, and up, but is not run for stopped projects. A wrapper that cannot execute, or whose configuration cannot be resolved, fails the run for a running project. Plain `docker` commands, such as image inspection and image-ID pulls, do not use the wrapper. Docker and the Compose plugin must still be installed.
+```yaml
+x-container-watch:
+  wrapper: 'exec infisical run -- docker compose "$@"'
+```
+
+The value is a nonempty Bash command executed from the project directory. Always forward `"$@"` to preserve arguments and the Compose exit status. Alternatively, create an executable named `.container-watch-compose` beside the primary Compose file. If both are present, the Compose-file wrapper takes precedence. Wrapper settings in override files are not used. Projects without a wrapper use `docker compose` as usual.
+
+Wrapper execution is opt-in because it runs arbitrary code from the project. Excluded and stopped projects' wrappers are not run; only enable wrappers for trusted repositories and wrappers. A Git update can change a tracked wrapper before it is executed.
+
+To find an inline wrapper, container-watch first runs unwrapped `docker compose config --no-interpolate --no-env-resolution --format json` on the primary file. Compose must be able to parse that file without the wrapper's injected environment; for example, an `include` path that depends on a secret may prevent bootstrapping. This requires a Compose version supporting those config options. An unresolvable bootstrap fails the run rather than silently skipping the wrapper.
+
+Container-watch runs the wrapper from the project directory and passes the complete Compose argument list, starting with absolute `-f` paths for the primary and optional override files. The wrapper must execute Compose with all of `"$@"`, preserve its exit status, and leave standard output for Compose output. It runs for inspection as well as pull, down, and up, but is not run for stopped projects. A wrapper that cannot execute, or whose configuration cannot be resolved, fails the run for a running project. Plain `docker` commands, such as image inspection and image-ID pulls, do not use the wrapper.
 
 For example, an Infisical wrapper:
 
@@ -133,7 +144,7 @@ Projects are identified by their target-relative paths, such as `team/project`; 
 ./container-watch.sh --depth 2 --ignore-project team/other
 ```
 
-Compose project names are separate from these paths. Before Docker actions, container-watch uses running containers' Compose labels to match each project by working directory or configuration file. Projects without matching running containers are skipped without resolving their configurations or running wrappers; their pending retries and checkpoints remain untouched. Docker lookup failures and running containers missing both identifying labels fail the run. Name validation checks running projects, including ignored projects without wrappers, and fails on duplicate or inconsistent Compose names. Excluded projects with enabled wrappers are not resolved. A warning identifies each stopped or excluded project whose name collisions cannot be checked. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
+Compose project names are separate from these paths. Before Docker actions, container-watch uses running containers' Compose labels to match each project by working directory or configuration file. Projects without matching running containers are skipped without resolving their configurations or running wrappers; their pending retries and checkpoints remain untouched. Docker lookup failures and running containers missing both identifying labels fail the run. Name validation checks running projects and fails on duplicate or inconsistent Compose names. When wrappers are enabled, excluded projects are not resolved because they may have a wrapper. A warning identifies each stopped or excluded project whose name collisions cannot be checked. Assign unique names across the Docker daemon; projects outside the target and skipped configurations are not checked.
 
 ## Shared Git Paths
 
@@ -180,6 +191,22 @@ bash tests/test-compose-integration.sh
 ```
 
 The integration test requires a working Docker daemon and Compose plugin; it skips if `busybox:latest` is not already available locally.
+
+For manual testing, `tests/fixtures/compose/docker-compose.yml` provides two services, image interpolation, a health check, and an inline wrapper. Inspect it without starting containers:
+
+```bash
+docker compose -f tests/fixtures/compose/docker-compose.yml config
+```
+
+To try it with container-watch, start only `app` (leaving `worker` stopped), then inspect the project with wrappers enabled:
+
+```bash
+docker compose -f tests/fixtures/compose/docker-compose.yml up -d app
+./container-watch.sh --target tests/fixtures/compose --depth 0 --enable-compose-wrappers --dry-run
+docker compose -f tests/fixtures/compose/docker-compose.yml down
+```
+
+Set `CW_FIXTURE_PROJECT_NAME` to avoid a Compose project-name collision, or `CW_FIXTURE_APP_IMAGE` to test another image reference. Use the same values for each command.
 
 ## Contributing
 

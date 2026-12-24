@@ -171,6 +171,49 @@ grep -Fq "$wrapper_fixture/target/other"$'\t' "$CW_TEST_ENV_LOG" || fail 'projec
 unset CW_TEST_WRAPPER_LOG CW_TEST_ENV_LOG CW_TEST_DOCKER_ARGS_LOG
 printf 'PASS: per-project Compose wrappers require opt-in and preserve environment, arguments, and failures\n'
 
+new_fixture "inline ' wrapper"
+inline_fixture="$work/inline ' wrapper"
+export CW_TEST_ENV_LOG="$inline_fixture/environment.log"
+export CW_TEST_DOCKER_ARGS_LOG="$inline_fixture/arguments.log"
+inline_command='export CW_TEST_INJECTED=inline-secret; exec docker compose "$@"'
+printf '\nx-container-watch:\n  wrapper: '\''%s'\''\n' "$inline_command" >> "$inline_fixture/target/project/compose.yml"
+jq -n --arg wrapper "$inline_command" '{"x-container-watch": {wrapper: $wrapper}}' > "$inline_fixture/target/project/.cw-test-bootstrap.json"
+printf 'services:\n  app:\n    environment:\n      TEST: value\n' > "$inline_fixture/target/project/compose.override.yml"
+printf '%s\n' "CW_COMPOSE_UP_OPTIONS=\"--timeout '30 seconds'\"" > "$inline_fixture/target/project/.env"
+printf '#!/usr/bin/env bash\nexit 42\n' > "$inline_fixture/target/project/.container-watch-compose"
+chmod +x "$inline_fixture/target/project/.container-watch-compose"
+run_watch "$inline_fixture" || fail 'inline wrapper ran without opt-in'
+if grep -Fq 'inline-secret' "$CW_TEST_ENV_LOG"; then fail 'inline wrapper ran without opt-in'; fi
+: > "$CW_TEST_ENV_LOG"
+: > "$CW_TEST_DOCKER_ARGS_LOG"
+bash "$script" --enable-compose-wrappers --quiet --force-run --force-all --health-timeout 0 --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1 || fail 'inline wrapper deployment failed'
+grep -Fq "$inline_fixture/target/project"$'\tinline-secret' "$CW_TEST_ENV_LOG" || fail 'inline wrapper did not inject its environment in the project directory'
+grep -Fq "$inline_fixture/target/other"$'\t' "$CW_TEST_ENV_LOG" || fail 'inline wrapper affected another project'
+for inline_operation in config ps pull up; do
+  grep -E " $inline_operation( |$)" "$CW_TEST_DOCKER_ARGS_LOG" >/dev/null || fail "inline wrapper did not run $inline_operation"
+done
+grep -Fq 'compose.override.yml' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'inline wrapper did not receive the override'
+grep -Fq '30\ seconds' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'inline wrapper did not preserve arguments'
+export CW_TEST_STOPPED_PROJECT=project
+: > "$CW_TEST_ENV_LOG"
+bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1 || fail 'stopped inline wrapper blocked dry run'
+if grep -Fq 'inline-secret' "$CW_TEST_ENV_LOG"; then fail 'stopped inline wrapper was executed'; fi
+unset CW_TEST_STOPPED_PROJECT
+bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" --ignore-project project > "$inline_fixture/output.log" 2>&1 || fail 'excluded inline wrapper blocked dry run'
+for invalid_settings in '{"x-container-watch":[]}' '{"x-container-watch":{"wrapper":null}}' '{"x-container-watch":{"wrapper":"  "}}'; do
+  printf '%s\n' "$invalid_settings" > "$inline_fixture/target/project/.cw-test-bootstrap.json"
+  if bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1; then fail 'invalid inline wrapper returned success'; fi
+  grep -q 'Invalid Compose wrapper configuration' "$inline_fixture/output.log" || fail 'invalid inline wrapper was not reported'
+done
+jq -n '{"x-container-watch":{"wrapper":"exit 42"}}' > "$inline_fixture/target/project/.cw-test-bootstrap.json"
+if bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1; then fail 'failed inline wrapper returned success'; fi
+export CW_TEST_FAIL_BOOTSTRAP_FILE="$inline_fixture/fail-bootstrap"
+touch "$CW_TEST_FAIL_BOOTSTRAP_FILE"
+if bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1; then fail 'failed wrapper bootstrap returned success'; fi
+grep -q 'Unable to read Compose wrapper configuration' "$inline_fixture/output.log" || fail 'wrapper bootstrap failure was not reported'
+unset CW_TEST_ENV_LOG CW_TEST_DOCKER_ARGS_LOG CW_TEST_FAIL_BOOTSTRAP_FILE
+printf 'PASS: inline Compose wrappers require opt-in and preserve arguments and failures\n'
+
 new_fixture invalid-stopped-project
 export CW_TEST_INVALID_PROJECT=project
 bash "$script" --dry-run --force-all --check-images --target "$work/invalid-stopped-project/target" > "$work/invalid-stopped-project/output.log" 2>&1 || fail 'invalid stopped project blocked dry run'

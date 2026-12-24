@@ -98,6 +98,18 @@ done
 
 case "${1:-}" in
   config)
+    if [[ "${2:-}" == --no-interpolate && "${3:-}" == --no-env-resolution && "${4:-}" == --format && "${5:-}" == json ]]; then
+      if [[ -e "${CW_TEST_FAIL_BOOTSTRAP_FILE:-/nonexistent}" ]]; then
+        printf 'injected bootstrap failure\n' >&2
+        exit 1
+      fi
+      if [[ -f "${compose_files[0]%/*}/.cw-test-bootstrap.json" ]]; then
+        cat "${compose_files[0]%/*}/.cw-test-bootstrap.json"
+      else
+        printf '{}\n'
+      fi
+      exit 0
+    fi
     if [[ -n "${CW_TEST_INVALID_PROJECT:-}" && "${compose_files[0]}" == "./$CW_TEST_INVALID_PROJECT/compose.yml" ]]; then
       printf 'injected invalid Compose configuration\n' >&2
       exit 1

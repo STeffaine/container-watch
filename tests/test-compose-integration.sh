@@ -83,6 +83,14 @@ git -C "$work/author" commit --quiet -m initial
 git -C "$work/author" push --quiet -u origin HEAD
 git clone --quiet "$work/origin.git" "$work/target"
 real_compose up -d --pull never --scale app=2 app
+cp "$compose_file" "$work/original-compose.yml"
+export CW_TEST_INLINE_LOG="$work/inline-wrapper.log"
+printf '%s\n' 'x-container-watch:' '  wrapper: |' "    printf \"inline\\n\" >> \"\$CW_TEST_INLINE_LOG\"" "    exec docker compose \"\$@\"" >> "$compose_file"
+bash "$script" --enable-compose-wrappers --dry-run --target "$work/target" > "$work/output.log" 2>&1 || fail 'real Compose inline wrapper inspection failed'
+grep -qx 'inline' "$CW_TEST_INLINE_LOG" || fail 'real Compose inline wrapper was not executed'
+cp "$work/original-compose.yml" "$compose_file"
+unset CW_TEST_INLINE_LOG
+printf 'PASS: real Compose inline wrapper parsing and execution\n'
 run_image_check || fail 'scaled running replicas failed image consistency check'
 printf 'CW_TEST_IMAGE=docker.io/library/busybox:latest\n' > "$work/target/.env"
 printf 'CW_TEST_IMAGE=busybox:latest\n' > "$work/target/project/.env"
