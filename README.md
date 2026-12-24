@@ -147,7 +147,6 @@ Rules:
 - Omitted or empty lists add no options. An empty `down-options` list does not run `down`.
 - Only the primary file's `x-container-watch` settings are used, not those in override files.
 - `--force-all` cannot be combined with `--no-recreate` in `up-options`.
-- Container-watch no longer reads its settings from `.env`; Compose may still use `.env` for its own configuration.
 
 Inline settings are read without interpolation and require Compose support for:
 
