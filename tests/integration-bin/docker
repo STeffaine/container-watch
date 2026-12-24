@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ -n "${CW_TEST_DOCKER_ARGS_LOG:-}" ]]; then
+  printf '%q ' "$@" >> "$CW_TEST_DOCKER_ARGS_LOG"
+  printf '\n' >> "$CW_TEST_DOCKER_ARGS_LOG"
+fi
+
 if [[ "${1:-}" == pull ]]; then
   exit 0
 fi

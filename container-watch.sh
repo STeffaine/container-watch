@@ -39,6 +39,7 @@ COMPOSE_FILES=()
 PENDING_CHECKPOINTS=()
 SKIPPED_STOPPED_PROJECTS=()
 declare -A COMPOSE_INLINE_WRAPPERS=()
+declare -A COMPOSE_PROJECT_SETTINGS=()
 
 show_help() {
   cat <<EOF
@@ -598,111 +599,6 @@ log_pulled_images() {
   done
 }
 
-parse_compose_options() {
-  local value="$1"
-  local character quote='' token='' started=false
-  local index closing=-1
-  PARSED_OPTIONS=()
-
-  if [[ "$value" == \"* || "$value" == \'* ]]; then
-    quote="${value:0:1}"
-    for (( index=1; index<${#value}; index++ )); do
-      character="${value:index:1}"
-      if [[ "$character" == \\ && "$quote" == '"' ]]; then
-        index=$((index + 1))
-      elif [[ "$character" == "$quote" ]]; then
-        closing="$index"
-        break
-      fi
-    done
-    if (( closing == ${#value} - 1 )); then
-      value="${value:1:${#value}-2}"
-    fi
-  fi
-
-  quote=''
-  for (( index=0; index<${#value}; index++ )); do
-    character="${value:index:1}"
-    if [[ "$character" == $'\r' ]]; then
-      return 1
-    elif [[ "$quote" == "'" ]]; then
-      if [[ "$character" == "'" ]]; then quote=''; else token+="$character"; fi
-    elif [[ "$character" == \\ ]]; then
-      index=$((index + 1))
-      if (( index >= ${#value} )); then return 1; fi
-      token+="${value:index:1}"
-      started=true
-    elif [[ -n "$quote" ]]; then
-      if [[ "$character" == "$quote" ]]; then quote=''; else token+="$character"; fi
-    elif [[ "$character" == "'" || "$character" == '"' ]]; then
-      quote="$character"
-      started=true
-    elif [[ "$character" == ' ' || "$character" == $'\t' ]]; then
-      if [[ "$started" == true ]]; then
-        [[ -n "$token" ]] || return 1
-        PARSED_OPTIONS+=("$token")
-        token=''
-        started=false
-      fi
-    else
-      token+="$character"
-      started=true
-    fi
-  done
-  [[ -z "$quote" ]] || return 1
-  if [[ "$started" == true ]]; then
-    [[ -n "$token" ]] || return 1
-    PARSED_OPTIONS+=("$token")
-  fi
-}
-
-load_project_env_options() {
-  local compose_dir="$1"
-
-  COMPOSE_DOWN_OPTIONS=()
-  COMPOSE_UP_OPTIONS=()
-
-  local env_file="$compose_dir/.env"
-
-  if [[ ! -f "$env_file" ]]; then
-    return
-  fi
-
-  local line name value
-  local up_seen=false down_seen=false
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    case "$line" in
-      CW_COMPOSE_UP_OPTIONS=*)
-        name=CW_COMPOSE_UP_OPTIONS
-        if [[ "$up_seen" == true ]]; then
-          log_error "Duplicate $name in $env_file"
-          return 1
-        fi
-        up_seen=true
-        ;;
-      CW_COMPOSE_DOWN_OPTIONS=*)
-        name=CW_COMPOSE_DOWN_OPTIONS
-        if [[ "$down_seen" == true ]]; then
-          log_error "Duplicate $name in $env_file"
-          return 1
-        fi
-        down_seen=true
-        ;;
-      *) continue ;;
-    esac
-    value="${line#*=}"
-    if ! parse_compose_options "$value"; then
-      log_error "Invalid $name in $env_file"
-      return 1
-    fi
-    if [[ "$name" == CW_COMPOSE_UP_OPTIONS ]]; then
-      COMPOSE_UP_OPTIONS=("${PARSED_OPTIONS[@]}")
-    else
-      COMPOSE_DOWN_OPTIONS=("${PARSED_OPTIONS[@]}")
-    fi
-  done < "$env_file"
-}
-
 discover_projects() {
   local max_file_depth
   local projects
@@ -785,26 +681,55 @@ discover_projects() {
   done
 }
 
-load_compose_wrapper() {
-  local compose_file="$1" absolute_dir config wrapper
+load_compose_settings() {
+  local compose_file="$1" absolute_dir config settings wrapper
   absolute_dir="$(cd "${compose_file%/*}" && pwd -P)" || return 1
   if ! config="$(cd "$absolute_dir" && docker compose -f "$absolute_dir/${compose_file##*/}" config --no-interpolate --no-env-resolution --format json)"; then
-    log_error "Unable to read Compose wrapper configuration for $compose_file without the wrapper" >&2
+    log_error "Unable to read Compose settings for $compose_file without the wrapper" >&2
     return 1
   fi
-  if ! wrapper="$(jq -er '
-    if has("x-container-watch") | not then ""
+  if ! settings="$(jq -ec '
+    if has("x-container-watch") | not then {}
     elif (.["x-container-watch"] | type) != "object" then error("x-container-watch must be a mapping")
-    elif (.["x-container-watch"] | has("wrapper") | not) then ""
-    elif (.["x-container-watch"].wrapper | type) != "string" or
-         (.["x-container-watch"].wrapper | test("^\\s*$")) then
-      error("x-container-watch.wrapper must be a nonempty string")
-    else .["x-container-watch"].wrapper end
+    else .["x-container-watch"] end
   ' <<< "$config")"; then
-    log_error "Invalid Compose wrapper configuration in $compose_file" >&2
+    log_error "Invalid Compose settings in $compose_file" >&2
     return 1
   fi
-  COMPOSE_INLINE_WRAPPERS["$absolute_dir"]="$wrapper"
+  COMPOSE_PROJECT_SETTINGS["$absolute_dir"]="$settings"
+  if [[ "$COMPOSE_WRAPPERS" == true ]]; then
+    if ! wrapper="$(jq -er '
+      if has("wrapper") | not then ""
+      elif (.wrapper | type) != "string" or (.wrapper | test("^\\s*$")) then
+        error("x-container-watch.wrapper must be a nonempty string")
+      else .wrapper end
+    ' <<< "$settings")"; then
+      log_error "Invalid Compose wrapper configuration in $compose_file" >&2
+      return 1
+    fi
+    COMPOSE_INLINE_WRAPPERS["$absolute_dir"]="$wrapper"
+  fi
+}
+
+load_compose_options() {
+  local compose_dir="$1" settings key
+  compose_dir="$(cd "$compose_dir" && pwd -P)" || return 1
+  settings="${COMPOSE_PROJECT_SETTINGS[$compose_dir]:-}"
+  if [[ -z "$settings" ]]; then
+    log_error "Missing Compose settings for $compose_dir" >&2
+    return 1
+  fi
+  for key in up-options down-options; do
+    if ! jq -e --arg key "$key" '
+      (has($key) | not) or
+      (.[$key] | type == "array" and all(.[]; type == "string" and length > 0 and (contains("\u0000") | not)))
+    ' <<< "$settings" >/dev/null; then
+      log_error "Invalid x-container-watch.$key in $compose_dir: expected a list of nonempty strings" >&2
+      return 1
+    fi
+  done
+  mapfile -d '' -t COMPOSE_UP_OPTIONS < <(jq -j '.["up-options"][]? | ., "\u0000"' <<< "$settings")
+  mapfile -d '' -t COMPOSE_DOWN_OPTIONS < <(jq -j '.["down-options"][]? | ., "\u0000"' <<< "$settings")
 }
 
 run_compose() {
@@ -949,8 +874,8 @@ validate_compose_project_names() {
       SKIPPED_STOPPED_PROJECTS+=("$compose_file")
       continue
     fi
-    if [[ "$COMPOSE_WRAPPERS" == true ]]; then
-      load_compose_wrapper "$compose_file" || return 1
+    if ! array_contains "$identity" "${IGNORED_PROJECT_PATHS[@]}"; then
+      load_compose_settings "$compose_file" || return 1
     fi
     compose_path="$TARGET_DIR/${compose_file#./}"
     if ! compose_name="$(run_compose "$compose_file" config --format json 2>/dev/null | jq -er '.name | select(type == "string" and length > 0)' 2>/dev/null)"; then
@@ -1250,7 +1175,7 @@ redeploy_project() {
     return 0
   fi
 
-  load_project_env_options "$compose_dir" || return 1
+  load_compose_options "$compose_dir" || return 1
 
   local -a recreation_options=()
   if [[ "$force_recreate" == true ]]; then
@@ -1656,6 +1581,7 @@ run_update_cycle() {
   SKIPPED_STOPPED_PROJECTS=()
   PENDING_CHECKPOINTS=()
   COMPOSE_INLINE_WRAPPERS=()
+  COMPOSE_PROJECT_SETTINGS=()
   project_list="$(discover_projects)"
   if [[ -n "$project_list" ]]; then
     mapfile -t COMPOSE_FILES <<< "$project_list"

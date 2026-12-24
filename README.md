@@ -128,27 +128,33 @@ After deployment, container-watch waits for each selected replica to be running.
 
 ## Compose options
 
-Set literal Compose arguments for each project in its `.env` file:
+Set literal Compose arguments in the project's primary Compose file:
 
-```dotenv
-CW_COMPOSE_UP_OPTIONS="--timeout '30' --pull always"
-CW_COMPOSE_DOWN_OPTIONS="--timeout 30"
+```yaml
+x-container-watch:
+  up-options: ["--timeout", "30", "--pull", "always"]
+  down-options: ["--timeout", "30"]
 ```
 
-| Variable | Meaning |
+| Key | Meaning |
 | --- | --- |
-| `CW_COMPOSE_UP_OPTIONS` | Extra arguments passed to `docker compose up -d --no-deps`. |
-| `CW_COMPOSE_DOWN_OPTIONS` | Opt in to `docker compose down` before `up`; options such as `--volumes` may remove volumes. |
+| `up-options` | Extra arguments passed to `docker compose up -d --no-deps`. |
+| `down-options` | A nonempty list opts in to `docker compose down` before `up`; options such as `--volumes` may remove volumes. |
 
 Rules:
 
-- Set each variable at most once.
-- Put assignments at the beginning of a line with no spaces around `=`.
-- Values are single-line argument lists, not shell commands.
-- Single quotes group text literally; double quotes group text; backslashes escape characters outside single quotes.
-- Empty arguments, invalid quoting, duplicate assignments, variable expansion, command substitution, and comment syntax are rejected.
-- Use `.env` syntax that Compose itself accepts.
-- `--force-all` cannot be combined with `--no-recreate` in `CW_COMPOSE_UP_OPTIONS`.
+- Each option must be a nonempty string in a YAML list. Each list item is one argument; no shell expansion is performed.
+- Omitted or empty lists add no options. An empty `down-options` list does not run `down`.
+- Only the primary file's `x-container-watch` settings are used, not those in override files.
+- `--force-all` cannot be combined with `--no-recreate` in `up-options`.
+- Container-watch no longer reads its settings from `.env`; Compose may still use `.env` for its own configuration.
+
+Inline settings are read without interpolation and require Compose support for:
+
+```bash
+docker compose -f <primary-file> config \
+  --no-interpolate --no-env-resolution --format json
+```
 
 ## Compose wrappers
 
@@ -177,13 +183,6 @@ The wrapper:
 - Must forward the complete `"$@"` argument list and preserve Compose's exit status.
 - Runs for pull, down, up, configuration, and image inspection.
 - Does not run plain Docker image commands or for stopped projects.
-
-Inline wrappers require Compose support for:
-
-```bash
-docker compose -f <primary-file> config \
-  --no-interpolate --no-env-resolution --format json
-```
 
 Container-watch bootstraps the wrapper configuration without interpolating the project environment. A wrapper or secret tool failure fails the run. Git updates can change a tracked wrapper before it executes.
 

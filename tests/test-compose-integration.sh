@@ -171,13 +171,19 @@ for container_id in "${container_ids[@]}"; do
 done
 printf 'PASS: real Compose unhealthy deployment and recovery\n'
 
-printf '%s\n' 'CW_COMPOSE_UP_OPTIONS="--timeout '\''3'\''"' 'CW_COMPOSE_DOWN_OPTIONS="--timeout '\''3'\''"' > "$work/author/project/.env"
+printf '%s\n' 'x-container-watch:' '  up-options: ["--timeout", "3"]' '  down-options: ["--timeout", "3"]' '  wrapper: '\''exec docker compose "$@"'\''' >> "$work/author/project/compose.yml"
+printf '%s\n' 'x-container-watch:' '  down-options: ["--volumes"]' >> "$work/author/project/compose.override.yml"
 commit_change 'configure compose options'
-run_watch || fail 'quoted up and down options failed with real Compose'
+export CW_TEST_DOCKER_ARGS_LOG="$work/compose-options-args.log"
+run_watch || fail 'inline up and down options failed with real Compose'
+grep -Fq 'down --timeout 3 ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'real Compose did not receive primary down options'
+grep -Fq 'up -d --no-deps --timeout 3 ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'real Compose did not receive primary up options'
+if grep -Fq -- '--volumes' "$CW_TEST_DOCKER_ARGS_LOG"; then fail 'override settings affected real Compose options'; fi
+unset CW_TEST_DOCKER_ARGS_LOG
 mapfile -t container_ids < <(real_compose ps -q app)
 [[ ${#container_ids[@]} -eq 2 ]] || fail 'explicit down and up did not restore both replicas'
 [[ "$(real_compose ps --status running --services)" == app ]] || fail 'explicit down and up started a stopped service'
-printf 'PASS: real Compose quoted up and down options\n'
+printf 'PASS: real Compose inline up and down options\n'
 
 mkdir -p "$work/target/collision/project"
 printf 'name: %s\nservices:\n  app:\n    image: busybox:latest\n    command: sleep 3600\n' "$CW_TEST_PROJECT_NAME" > "$work/target/collision/project/compose.yml"

@@ -92,7 +92,7 @@ for wrapper_project in project other; do
   chmod +x "$wrapper_fixture/target/$wrapper_project/.container-watch-compose"
 done
 printf 'services:\n  app:\n    environment:\n      TEST: value\n' > "$wrapper_fixture/target/project/compose.override.yml"
-printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS="--timeout 3"' 'CW_COMPOSE_UP_OPTIONS="--timeout '\''30 seconds'\''"' > "$wrapper_fixture/target/project/.env"
+jq -n '{"x-container-watch":{"down-options":["--timeout","3"],"up-options":["--timeout","30 seconds"]}}' > "$wrapper_fixture/target/project/.cw-test-bootstrap.json"
 run_watch "$wrapper_fixture" || fail 'default execution with wrappers present failed'
 [[ ! -e "$CW_TEST_WRAPPER_LOG" ]] || fail 'wrapper executed without opt-in'
 : > "$CW_TEST_ENV_LOG"
@@ -161,7 +161,7 @@ printf '%s\n' \
   'set -euo pipefail' \
   "$(awk '/^A SOPS wrapper using/{capture=1; next} capture && /^\x60\x60\x60bash$/{in_code=1; next} in_code && /^\x60\x60\x60$/{exit} in_code && NR {print}' "$test_dir/../README.md" | tail -n +3)" > "$wrapper_fixture/target/project/.container-watch-compose"
 chmod +x "$wrapper_fixture/target/project/.container-watch-compose"
-printf '%s\n' "CW_COMPOSE_UP_OPTIONS=\"--timeout '30 seconds;\$(false)'\"" > "$wrapper_fixture/target/project/.env"
+jq -n --arg value '30 seconds;$(false)' '{"x-container-watch":{"up-options":["--timeout",$value]}}' > "$wrapper_fixture/target/project/.cw-test-bootstrap.json"
 : > "$CW_TEST_ENV_LOG"
 export CW_TEST_DOCKER_ARGS_LOG="$wrapper_fixture/docker-args.log"
 PATH="$wrapper_fixture/bin:$PATH" bash "$script" --enable-compose-wrappers --quiet --force-run --force-all --health-timeout 0 --target "$wrapper_fixture/target" > "$wrapper_fixture/output.log" 2>&1 || fail 'SOPS example wrapper failed to preserve arguments'
@@ -177,9 +177,8 @@ export CW_TEST_ENV_LOG="$inline_fixture/environment.log"
 export CW_TEST_DOCKER_ARGS_LOG="$inline_fixture/arguments.log"
 inline_command='export CW_TEST_INJECTED=inline-secret; exec docker compose "$@"'
 printf '\nx-container-watch:\n  wrapper: '\''%s'\''\n' "$inline_command" >> "$inline_fixture/target/project/compose.yml"
-jq -n --arg wrapper "$inline_command" '{"x-container-watch": {wrapper: $wrapper}}' > "$inline_fixture/target/project/.cw-test-bootstrap.json"
+jq -n --arg wrapper "$inline_command" '{"x-container-watch": {wrapper: $wrapper, "up-options":["--timeout","30 seconds"]}}' > "$inline_fixture/target/project/.cw-test-bootstrap.json"
 printf 'services:\n  app:\n    environment:\n      TEST: value\n' > "$inline_fixture/target/project/compose.override.yml"
-printf '%s\n' "CW_COMPOSE_UP_OPTIONS=\"--timeout '30 seconds'\"" > "$inline_fixture/target/project/.env"
 printf '#!/usr/bin/env bash\nexit 42\n' > "$inline_fixture/target/project/.container-watch-compose"
 chmod +x "$inline_fixture/target/project/.container-watch-compose"
 run_watch "$inline_fixture" || fail 'inline wrapper ran without opt-in'
@@ -203,14 +202,14 @@ bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/tar
 for invalid_settings in '{"x-container-watch":[]}' '{"x-container-watch":{"wrapper":null}}' '{"x-container-watch":{"wrapper":"  "}}'; do
   printf '%s\n' "$invalid_settings" > "$inline_fixture/target/project/.cw-test-bootstrap.json"
   if bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1; then fail 'invalid inline wrapper returned success'; fi
-  grep -q 'Invalid Compose wrapper configuration' "$inline_fixture/output.log" || fail 'invalid inline wrapper was not reported'
+  grep -Eq 'Invalid Compose (wrapper configuration|settings)' "$inline_fixture/output.log" || fail 'invalid inline wrapper was not reported'
 done
 jq -n '{"x-container-watch":{"wrapper":"exit 42"}}' > "$inline_fixture/target/project/.cw-test-bootstrap.json"
 if bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1; then fail 'failed inline wrapper returned success'; fi
 export CW_TEST_FAIL_BOOTSTRAP_FILE="$inline_fixture/fail-bootstrap"
 touch "$CW_TEST_FAIL_BOOTSTRAP_FILE"
 if bash "$script" --enable-compose-wrappers --dry-run --target "$inline_fixture/target" > "$inline_fixture/output.log" 2>&1; then fail 'failed wrapper bootstrap returned success'; fi
-grep -q 'Unable to read Compose wrapper configuration' "$inline_fixture/output.log" || fail 'wrapper bootstrap failure was not reported'
+grep -q 'Unable to read Compose settings' "$inline_fixture/output.log" || fail 'wrapper bootstrap failure was not reported'
 unset CW_TEST_ENV_LOG CW_TEST_DOCKER_ARGS_LOG CW_TEST_FAIL_BOOTSTRAP_FILE
 printf 'PASS: inline Compose wrappers require opt-in and preserve arguments and failures\n'
 
@@ -283,7 +282,7 @@ push_change "$work/dry-run-retry"
 touch "$CW_TEST_FAIL_UP_FILE"
 if run_watch "$work/dry-run-retry"; then fail 'dry-run retry setup unexpectedly succeeded'; fi
 rm "$CW_TEST_FAIL_UP_FILE"
-printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS="--timeout 3 --remove-orphans"' 'CW_COMPOSE_UP_OPTIONS="--timeout 10"' > "$work/dry-run-retry/target/project/.env"
+jq -n '{"x-container-watch":{"down-options":["--timeout","3","--remove-orphans"],"up-options":["--timeout","10"]}}' > "$work/dry-run-retry/target/project/.cw-test-bootstrap.json"
 cp -a "$work/dry-run-retry/target/.git/container-watch" "$work/dry-run-state"
 : > "$CW_TEST_DOCKER_LOG"
 export CW_TEST_REPLICAS=2
@@ -463,7 +462,7 @@ if grep -Eq $'\tcompose (.* )?up .* stopped($| )' "$CW_TEST_DOCKER_LOG"; then
   fail 'force-all selected a stopped service'
 fi
 : > "$CW_TEST_DOCKER_LOG"
-printf 'CW_COMPOSE_UP_OPTIONS=--no-recreate\n' > "$work/force-recreate/target/project/.env"
+jq -n '{"x-container-watch":{"up-options":["--no-recreate"]}}' > "$work/force-recreate/target/project/.cw-test-bootstrap.json"
 if bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/force-recreate/target/project" > "$work/force-recreate/output.log" 2>&1; then
   fail 'force-all accepted conflicting no-recreate option'
 fi
@@ -876,57 +875,52 @@ printf 'PASS: Compose override is consistent across operations\n'
 new_fixture compose-options
 push_change "$work/compose-options"
 export CW_TEST_DOCKER_ARGS_LOG="$work/compose-options/args.log"
-printf '%s\n' "CW_COMPOSE_UP_OPTIONS=\"--timeout 10 --label 'key=hello world' --label literal=\$(touch\\ marker)\"" 'CW_COMPOSE_DOWN_OPTIONS="--timeout 3 --remove-orphans"' > "$work/compose-options/target/project/.env"
-run_watch "$work/compose-options" || fail 'quoted Compose options failed'
+jq -n --arg literal 'literal=$(touch marker)' --arg newline $'line\n' '{"x-container-watch":{"up-options":["--timeout","10","--label","key=hello world","--label",$literal,"--label",$newline],"down-options":["--timeout","3","--remove-orphans"]}}' > "$work/compose-options/target/project/.cw-test-bootstrap.json"
+run_watch "$work/compose-options" || fail 'inline Compose options failed'
 grep -Fq -- '--timeout 10 --label key=hello\ world --label literal=\$\(touch\ marker\)' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'quoted, escaped, or literal up arguments were not preserved'
+grep -Fq -- "$(printf '%q' $'line\n')" "$CW_TEST_DOCKER_ARGS_LOG" || fail 'argument ending in a newline was not preserved'
 grep -Fq -- 'down --timeout 3 --remove-orphans ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'explicit down options were not passed as arguments'
-[[ ! -e "$work/compose-options/target/project/marker" ]] || fail '.env content was executed'
-printf 'PASS: quoted Compose options and explicit down\n'
+[[ ! -e "$work/compose-options/target/project/marker" ]] || fail 'inline content was executed'
+printf 'PASS: literal inline Compose options and explicit down\n'
 
-: > "$CW_TEST_DOCKER_ARGS_LOG"
-printf '%s\n' 'CW_COMPOSE_UP_OPTIONS=--label="hello world" --label mixed" quoted" --label escaped\ space' "CW_COMPOSE_DOWN_OPTIONS='--timeout \"3\"'" > "$work/compose-options/target/project/.env"
-bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/compose-options/target/project" > "$work/compose-options/output.log" 2>&1 || fail 'mixed option quoting failed'
-grep -Fq -- '--label=hello\ world --label mixed\ quoted --label escaped\ space ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'mixed quoted and escaped arguments were not preserved'
-grep -Fq -- 'down --timeout 3 ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'single-quoted down wrapper was not parsed'
-printf 'PASS: mixed token quotes and escapes\n'
-
-for empty in '' '""' "''" '   '; do
+for settings in '{"up-options":["--timeout","10"]}' '{"up-options":["--timeout","10"],"down-options":[]}'; do
   : > "$CW_TEST_DOCKER_LOG"
   : > "$CW_TEST_DOCKER_ARGS_LOG"
-  printf 'CW_COMPOSE_DOWN_OPTIONS=%s\nCW_COMPOSE_UP_OPTIONS=--timeout 10\n' "$empty" > "$work/compose-options/target/project/.env"
+  jq -n --argjson settings "$settings" '{"x-container-watch":$settings}' > "$work/compose-options/target/project/.cw-test-bootstrap.json"
   bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/compose-options/target/project" > "$work/compose-options/output.log" 2>&1 || fail 'empty down options failed'
   if grep -Eq $'\tcompose (.* )?down( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'empty down options triggered cleanup'; fi
-  grep -Fq -- 'up -d --no-deps --timeout 10 ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'unquoted options were not preserved'
+  grep -Fq -- 'up -d --no-deps --timeout 10 ' "$CW_TEST_DOCKER_ARGS_LOG" || fail 'up options were not preserved'
 done
 printf 'PASS: empty down options never trigger cleanup\n'
+
+: > "$CW_TEST_DOCKER_ARGS_LOG"
+printf '%s\n' 'CW_COMPOSE_UP_OPTIONS=--no-recreate' 'CW_COMPOSE_DOWN_OPTIONS=--volumes' 'CW_COMPOSE_DOWN_OPTIONS=bad' > "$work/compose-options/target/project/.env"
+bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/compose-options/target/project" > "$work/compose-options/output.log" 2>&1 || fail 'obsolete env settings affected deployment'
+if grep -Eq 'down |--no-recreate|--volumes' "$CW_TEST_DOCKER_ARGS_LOG"; then fail 'obsolete env settings were used'; fi
+printf 'PASS: script settings in .env are ignored\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture invalid-compose-options
 push_change "$work/invalid-compose-options"
-for invalid in 'CW_COMPOSE_UP_OPTIONS=--timeout "unterminated' "CW_COMPOSE_DOWN_OPTIONS=--timeout 'unterminated" "CW_COMPOSE_UP_OPTIONS=--timeout 10\\" 'CW_COMPOSE_DOWN_OPTIONS=--timeout ""'; do
-  printf '%s\n' "$invalid" > "$work/invalid-compose-options/target/project/.env"
+for invalid in '{"up-options":"--timeout 10"}' '{"down-options":null}' '{"up-options":[""]}' '{"down-options":[3]}' '{"up-options":["\u0000"]}'; do
+  jq -n --argjson settings "$invalid" '{"x-container-watch":$settings}' > "$work/invalid-compose-options/target/project/.cw-test-bootstrap.json"
   : > "$CW_TEST_DOCKER_LOG"
   if run_watch "$work/invalid-compose-options"; then fail 'malformed options returned success'; fi
-  grep -q 'Invalid CW_COMPOSE_' "$work/invalid-compose-options/output.log" || fail 'malformed options were not explained'
+  grep -q 'Invalid x-container-watch.' "$work/invalid-compose-options/output.log" || fail 'malformed options were not explained'
   if grep -Eq $'\tcompose (.* )?(pull|down|up)( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'malformed options triggered deployment'; fi
 done
-printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS=--timeout 1' 'CW_COMPOSE_DOWN_OPTIONS=--timeout 2' > "$work/invalid-compose-options/target/project/.env"
-: > "$CW_TEST_DOCKER_LOG"
-if run_watch "$work/invalid-compose-options"; then fail 'duplicate down options returned success'; fi
-grep -q 'Duplicate CW_COMPOSE_DOWN_OPTIONS' "$work/invalid-compose-options/output.log" || fail 'duplicate options were not explained'
-if grep -Eq $'\tcompose (.* )?(pull|down|up)( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'duplicate options triggered deployment'; fi
-printf '%s\n' 'CW_COMPOSE_UP_OPTIONS=--timeout 10' > "$work/invalid-compose-options/target/project/.env"
+jq -n '{"x-container-watch":{"up-options":["--timeout","10"]}}' > "$work/invalid-compose-options/target/project/.cw-test-bootstrap.json"
 run_watch "$work/invalid-compose-options" || fail 'corrected options did not retry'
 [[ "$(up_count)" == 1 ]] || fail 'invalid options advanced the deployment checkpoint'
 unset CW_TEST_DOCKER_ARGS_LOG
-printf 'PASS: malformed and duplicate options fail before deployment and retry\n'
+printf 'PASS: malformed options fail before deployment and retry\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture image-options-invalid
-printf '%s\n' 'CW_COMPOSE_DOWN_OPTIONS="unterminated' > "$work/image-options-invalid/target/project/.env"
+jq -n '{"x-container-watch":{"down-options":"invalid"}}' > "$work/image-options-invalid/target/project/.cw-test-bootstrap.json"
 export CW_TEST_IMAGE_MISMATCH_ID=container-id-1
 if run_image_check "$work/image-options-invalid" '' --quiet; then fail 'invalid image-redeploy options returned success'; fi
-grep -q 'Invalid CW_COMPOSE_DOWN_OPTIONS' "$work/image-options-invalid/image-check.log" || fail 'invalid image-redeploy options were not reported'
+grep -q 'Invalid x-container-watch.down-options' "$work/image-options-invalid/image-check.log" || fail 'invalid image-redeploy options were not reported'
 if grep -Eq $'\tcompose (.* )?(pull|down|up)( |$)' "$CW_TEST_DOCKER_LOG"; then fail 'invalid image-redeploy options triggered deployment'; fi
 unset CW_TEST_IMAGE_MISMATCH_ID
 printf 'PASS: image-mismatch redeployment rejects invalid options\n'
