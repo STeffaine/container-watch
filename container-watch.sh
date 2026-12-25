@@ -1301,8 +1301,6 @@ check_images() {
     for svc in "${service_list[@]}"; do
       [[ -z "$svc" ]] && continue
 
-      log_info "Checking service: $project_name/$svc"
-
       local container_ids
       if ! container_ids="$(run_compose "$compose_file" ps --status running -q "$svc")"; then
         log_error "Unable to inspect running containers for $project_name/$svc"
@@ -1341,9 +1339,6 @@ check_images() {
           log_error "Unable to inspect image for container $container_id ($project_name/$svc)"
           return 1
         fi
-        log_info "Image compare for $project_name/$svc replica $container_id"
-        log_info "Expected image: $expected"
-        log_info "Running image:  $actual"
         if [[ "$expected" != "$actual" ]]; then
           mismatched_ids+=("$container_id:$actual")
         fi
@@ -1362,9 +1357,9 @@ check_images() {
         break
       fi
 
-      if [[ "$CHECK_ALL_IMAGE_IDS" == true ]] || is_latest_image "$expected"; then
-        log_info "Checking pulled image ID drift for $project_name/$svc ($expected)"
+      log_info "Image names match for $project_name/$svc (${#service_container_ids[@]} replicas): $expected"
 
+      if [[ "$CHECK_ALL_IMAGE_IDS" == true ]] || is_latest_image "$expected"; then
         if [[ "$DRY_RUN" == true ]]; then
           log_warn "Dry run: would pull $expected to check image ID drift; remote drift cannot be determined without pulling"
           continue
@@ -1381,18 +1376,19 @@ check_images() {
         fi
         local -a drifted_ids=()
         local current_image_id
+        local missing_image_id=false
         for container_id in "${service_container_ids[@]}"; do
           if ! current_image_id="$(docker inspect --format '{{.Image}}' "$container_id")"; then
             log_error "Unable to inspect image ID for container $container_id ($project_name/$svc)"
             return 1
           fi
-          log_info "Current image ID for $container_id: $current_image_id"
+          if [[ -z "$current_image_id" ]]; then
+            missing_image_id=true
+          fi
           if [[ -n "$current_image_id" && "$current_image_id" != "$latest_image_id" ]]; then
             drifted_ids+=("$container_id:$current_image_id")
           fi
         done
-        log_info "Pulled image ID:  $latest_image_id"
-
         if [[ ${#drifted_ids[@]} -gt 0 ]]; then
           echo -e "${YELLOW}[LATEST]${NC} $project_name/$svc is not using the latest image digest"
           for actual in "${drifted_ids[@]}"; do
@@ -1404,6 +1400,11 @@ check_images() {
           redeploy_for_image_issue "$compose_file" "$project_name"
 
           break
+        fi
+        if [[ "$missing_image_id" == true ]]; then
+          log_warn "Image ID unavailable for one or more replicas of $project_name/$svc"
+        else
+          log_info "Image IDs match for $project_name/$svc"
         fi
       else
         log_info "Skipping image ID drift check for $project_name/$svc (pinned tag and --check-all-image-ids not set)"

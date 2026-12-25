@@ -640,7 +640,7 @@ grep -Fq 'Skipping project project (ignored)' "$work/identities/output.log" || f
 grep -Fq 'Skipping project team space/project (ignored)' "$work/identities/output.log" || fail 'space-containing exclusion was not applied'
 grep -Fq 'Skipping project other (ignored)' "$work/identities/output.log" || fail 'unique legacy exclusion was not applied'
 grep -Fq 'Updating project: nested/project' "$work/identities/output.log" || fail 'unexcluded nested project was not updated'
-grep -Fq 'Checking service: nested/project/app' "$work/identities/output.log" || fail 'image check did not use the nested identity'
+grep -Fq 'Image names match for nested/project/app' "$work/identities/output.log" || fail 'image check did not use the nested identity'
 [[ "$(up_count)" == 1 ]] || fail 'exclusions did not isolate the selected project'
 : > "$CW_TEST_DOCKER_LOG"
 identity_watch --ignore-project nested/project ./other || fail 'nested path exclusion failed'
@@ -659,7 +659,7 @@ if grep -Eq $'\tcompose .* (ps|pull|up|down) ' "$CW_TEST_DOCKER_LOG"; then
 fi
 identity_watch --check-images --include-project ./project 'team space/project' --include-project other --ignore-project ./project || fail 'project inclusion failed'
 grep -Fq 'Updating project: team space/project' "$work/identities/output.log" || fail 'space-containing included project was not updated'
-grep -Fq 'Checking service: team space/project/app' "$work/identities/output.log" || fail 'included project was not checked'
+grep -Fq 'Image names match for team space/project/app' "$work/identities/output.log" || fail 'included project was not checked'
 grep -Fq 'Skipping project project (ignored)' "$work/identities/output.log" || fail 'exclusion did not override inclusion'
 grep -Fq 'Skipping project nested/project (ignored)' "$work/identities/output.log" || fail 'unlisted project was not skipped'
 [[ "$(up_count)" == 2 ]] || fail 'inclusions and exclusions did not isolate projects'
@@ -943,6 +943,8 @@ run_image_check "$work/image-no" n || fail 'negative image mismatch prompt retur
 [[ "$(up_count)" == 0 ]] || fail 'negative image mismatch answer redeployed the project'
 grep -q 'inspect --format {{.Config.Image}} container-id-1' "$CW_TEST_DOCKER_LOG" || fail 'first running replica image was not inspected'
 grep -q 'inspect --format {{.Config.Image}} container-id-2' "$CW_TEST_DOCKER_LOG" || fail 'second running replica image was not inspected'
+grep -q 'expected: example:one' "$work/image-no/image-check.log" || fail 'expected mismatch image was not reported'
+grep -q 'actual:   example:old' "$work/image-no/image-check.log" || fail 'running mismatch image was not reported'
 if grep -q $'\tpull example:one' "$CW_TEST_DOCKER_LOG"; then
   fail 'a name mismatch triggered an unnecessary image pull'
 fi
@@ -971,9 +973,20 @@ if grep -q '\[MISMATCH\]' "$work/dotted-service/image-check.log"; then
   cat "$work/dotted-service/image-check.log" >&2
   fail 'dotted service name matched a different Compose service image'
 fi
-grep -q 'Expected image: example:one' "$work/dotted-service/image-check.log" || fail 'dotted service image was not selected exactly'
+grep -q 'Image names match for project/api.v1 (2 replicas): example:one' "$work/dotted-service/image-check.log" || fail 'dotted service image was not selected exactly'
 unset CW_TEST_CONFIG_SERVICES CW_TEST_RUNNING_SERVICES CW_TEST_CONFIG_SERVICES_JSON
 printf 'PASS: Compose service names are matched literally during image checks\n'
+
+: > "$CW_TEST_DOCKER_LOG"
+export CW_TEST_EXPECTED_IMAGE=example:latest
+new_fixture image-match
+run_image_check "$work/image-match" n || fail 'matching image check returned an error'
+grep -q 'Image names match for project/app (2 replicas): example:latest' "$work/image-match/image-check.log" || fail 'matching image names were not summarized'
+grep -q 'Image IDs match for project/app' "$work/image-match/image-check.log" || fail 'matching image IDs were not summarized'
+if grep -Eq 'Image compare for|Expected image:|Running image:|Current image ID for|Pulled image ID:' "$work/image-match/image-check.log"; then
+  fail 'matching image check included verbose per-replica details'
+fi
+printf 'PASS: matching replica image checks are summarized\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 unset CW_TEST_IMAGE_MISMATCH_ID CW_TEST_IMAGE_ACTUAL
