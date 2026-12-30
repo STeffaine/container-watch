@@ -240,6 +240,32 @@ done
 if bash "$script" --depth > "$work/depth/output.log" 2>&1; then fail 'missing depth succeeded'; fi
 if bash "$script" --depth --quiet > "$work/depth/output.log" 2>&1; then fail 'depth consumed another option'; fi
 printf 'PASS: depth boundaries and decimal input\n'
+
+mkdir -p "$work/depth/target/project/deploy/nested" "$work/depth/target/nested/deep/deploy" "$work/depth/target/other/cache data"
+touch "$work/depth/target/project/deploy/nested/compose.override.yml" "$work/depth/target/nested/deep/deploy/compose.override.yml" "$work/depth/target/other/cache data/compose.override.yml"
+if bash "$script" --quiet --force-run --depth 10 --target "$work/depth/target" > "$work/depth/output.log" 2>&1; then
+  fail 'unexcluded orphaned overrides were not discovered'
+fi
+if bash "$script" --quiet --force-run --depth 10 --exclude-dir deploy --target "$work/depth/target" > "$work/depth/output.log" 2>&1; then
+  fail 'unexcluded directory was not discovered'
+fi
+mkdir "$work/depth/target/project/deploy/denied"
+chmod 000 "$work/depth/target/project/deploy/denied"
+: > "$CW_TEST_DOCKER_LOG"
+exclude_status=0
+bash "$script" --quiet --force-run --force-all --health-timeout 0 --depth 10 --exclude-dir deploy --exclude-dir 'cache *' --target "$work/depth/target" > "$work/depth/output.log" 2>&1 || exclude_status=$?
+chmod u+rwx "$work/depth/target/project/deploy/denied"
+[[ "$exclude_status" == 0 ]] || fail 'excluded directories were not pruned'
+[[ "$(up_count)" == 4 ]] || fail 'directory exclusions skipped unrelated projects'
+: > "$CW_TEST_DOCKER_LOG"
+bash "$script" --quiet --force-run --force-all --health-timeout 0 --depth 10 --exclude-dir '*' --target "$work/depth/target" > "$work/depth/output.log" 2>&1 || fail 'wildcard exclusion failed'
+[[ "$(up_count)" == 1 ]] || fail 'wildcard exclusion pruned the target or selected subdirectories'
+for invalid_dir in '' 'project/deploy' --quiet; do
+  if bash "$script" --exclude-dir "$invalid_dir" > "$work/depth/output.log" 2>&1; then fail "invalid directory exclusion succeeded: $invalid_dir"; fi
+  grep -q 'directory name pattern for --exclude-dir' "$work/depth/output.log" || fail 'invalid directory exclusion was not explained'
+done
+if bash "$script" --exclude-dir > "$work/depth/output.log" 2>&1; then fail 'missing directory exclusion succeeded'; fi
+printf 'PASS: directory exclusions prune nested paths\n'
 : > "$CW_TEST_DOCKER_LOG"
 
 new_fixture 'target space'

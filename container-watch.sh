@@ -11,7 +11,7 @@ NC='\033[0m'
 
 TARGET_DIR="$(pwd)"
 COMPOSE_SEARCH_DEPTH=1
-SCRIPT_VERSION="1.2.2"
+SCRIPT_VERSION="1.3.0"
 HEALTH_TIMEOUT_SECONDS=60
 HEALTH_POLL_INTERVAL_SECONDS=2
 
@@ -34,6 +34,7 @@ ORIGINAL_ARGS=("$@")
 IGNORE_IMAGES=()
 IGNORE_PROJECTS=()
 INCLUDE_PROJECTS=()
+EXCLUDE_DIRS=()
 IGNORED_PROJECT_PATHS=()
 COMPOSE_FILES=()
 PENDING_CHECKPOINTS=()
@@ -54,6 +55,7 @@ Options:
   --enable-compose-wrappers : Allow trusted inline Compose wrappers (x-container-watch.wrapper)
   -c, --commit-step N : Pull and deploy N upstream commits at a time, oldest first, instead of jumping to the latest (default: 0 = all at once)
   -d, --depth N : Search project directories up to N levels below target (0-2147483646; default: 1)
+  --exclude-dir PATTERN : Skip directories matching this name pattern at any depth (can be repeated)
   --health-timeout N : Maximum seconds to wait for selected replicas to become ready (default: 60)
   --health-interval N : Seconds between readiness checks (default: 2)
   -i, --check-images : Checks all running containers against their expected images and redeploys if mismatches are found
@@ -152,6 +154,16 @@ while [[ $# -gt 0 ]]; do
         log_error "Depth must not exceed 2147483646"
         exit 1
       fi
+      shift
+      ;;
+
+    --exclude-dir)
+      shift
+      if [[ $# -eq 0 || "$1" =~ ^- || -z "$1" || "$1" == */* ]]; then
+        log_error "Expected a directory name pattern for --exclude-dir"
+        exit 1
+      fi
+      EXCLUDE_DIRS+=("$1")
       shift
       ;;
 
@@ -609,6 +621,8 @@ discover_projects() {
   local candidate
   local project_dir
   local override_file
+  local excluded_dir
+  local -a prune_args=()
   local -a primary_order=()
   local -A primary_by_dir=()
   local -A primary_count_by_dir=()
@@ -616,7 +630,18 @@ discover_projects() {
   local -A override_count_by_dir=()
   max_file_depth=$((COMPOSE_SEARCH_DEPTH + 1))
 
-  if ! projects="$(find . -maxdepth "$max_file_depth" -type f \( \
+  if (( ${#EXCLUDE_DIRS[@]} )); then
+    prune_args=( \( ! -path . -type d \( )
+    for excluded_dir in "${EXCLUDE_DIRS[@]}"; do
+      if (( ${#prune_args[@]} > 7 )); then
+        prune_args+=( -o )
+      fi
+      prune_args+=( -name "$excluded_dir" )
+    done
+    prune_args+=( \) -prune \) -o )
+  fi
+
+  if ! projects="$(find . -maxdepth "$max_file_depth" "${prune_args[@]}" -type f \( \
     -name "docker-compose.yml" -o \
     -name "docker-compose.yaml" -o \
     -name "compose.yml" -o \

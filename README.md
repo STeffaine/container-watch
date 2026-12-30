@@ -65,6 +65,14 @@ A directory may contain one primary file and its matching override:
 
 Discovery fails for multiple primary files, mismatched or orphaned overrides, and conflicting override files.
 
+To skip mounted data directories during discovery, exclude their directory name at any depth:
+
+```bash
+./container-watch.sh --depth 10 --exclude-dir deploy
+```
+
+Matching directories are not entered, so their contents do not need to be readable. The option can be repeated and accepts shell-style name patterns; quote patterns to prevent shell expansion. It applies below the target, not to the target itself. No directories are excluded by default.
+
 Project IDs are target-relative paths, such as `team/project`. Use `./project` to distinguish a project directly below the target from a nested project with the same directory name.
 
 ## CLI reference
@@ -75,6 +83,7 @@ Use `./container-watch.sh [OPTION]...`.
 | --- | --- | --- |
 | `-t, --target DIR` | Operate in `DIR` instead of the current directory. Relative paths resolve from the invocation directory. | Current directory |
 | `-d, --depth N` | Search up to `N` directory levels below the target. `0` searches the target itself. | `1` |
+| `--exclude-dir PATTERN` | Prune directories whose names match `PATTERN` at any depth. May be repeated. | None |
 | `-c, --commit-step N` | Pull and deploy at most `N` upstream commits at a time, oldest first. `0` advances to the latest commit. | `0` |
 | `-n, --dry-run` | Preview Git synchronization and project actions without changing state or contacting remotes and registries. | Disabled |
 | `-q, --quiet` | Disable prompts and Git credential prompts. Image mismatches are redeployed automatically. Logs remain enabled. | Disabled |
