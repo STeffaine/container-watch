@@ -26,11 +26,25 @@ if "$script" --definitely-invalid >/dev/null 2>&1; then fail 'unknown argument s
 expect_failure "$script" --definitely-invalid
 grep -q 'Unknown argument' <<< "$OUTPUT" || fail 'unknown argument was not reported'
 
-for option in --depth --commit-step --health-timeout --health-interval --target --self-update-repo --self-update-ref --include-project; do
+expect_usage_error() {
+  local status=0
+  "$script" "$@" >"$work/stdout" 2>"$work/stderr" || status=$?
+  [[ "$status" -eq 2 ]] || fail "expected usage status 2 for $*: got $status"
+  [[ ! -s "$work/stdout" ]] || fail "usage error wrote to stdout for $*"
+  grep -q 'Try --help for usage' "$work/stderr" || fail "missing help hint for $*"
+}
+
+expect_usage_error --definitely-invalid
+grep -q 'Unknown argument: --definitely-invalid' "$work/stderr" || fail 'unknown argument was not written to stderr'
+
+for option in --depth --commit-step --health-timeout --health-interval --target --self-update-repo --self-update-ref --exclude-dir --ignore-images --ignore-project --include-project; do
   expect_failure "$script" "$option"
-  [[ "$STATUS" -ne 0 ]] || fail "missing value succeeded for $option"
+  expect_usage_error "$option"
   case "$option" in
     --include-project) grep -q 'Missing project' <<< "$OUTPUT" || fail "missing value was not reported for $option" ;;
+    --ignore-project) grep -q 'Missing project' <<< "$OUTPUT" || fail "missing value was not reported for $option" ;;
+    --ignore-images) grep -q 'Missing image' <<< "$OUTPUT" || fail "missing value was not reported for $option" ;;
+    --exclude-dir) grep -q 'Expected a directory name pattern' <<< "$OUTPUT" || fail "missing value was not reported for $option" ;;
     --target) grep -q 'Missing target directory' <<< "$OUTPUT" || fail "missing value was not reported for $option" ;;
     --self-update-repo) grep -q 'Missing repository' <<< "$OUTPUT" || fail "missing value was not reported for $option" ;;
     --self-update-ref) grep -q 'Missing ref' <<< "$OUTPUT" || fail "missing value was not reported for $option" ;;
@@ -41,24 +55,35 @@ for option in --depth --commit-step --health-timeout --health-interval --target 
   esac
 done
 
+for option in --ignore-images --ignore-project --include-project; do
+  expect_usage_error "$option" ''
+  expect_usage_error "$option" --dry-run
+  expect_usage_error "$option" first second
+  grep -q 'Unknown argument: second' "$work/stderr" || fail "extra value was not rejected for $option"
+done
+
 for value in -1 abc 1.5; do
   expect_failure "$script" --depth "$value"
+  expect_usage_error --depth "$value"
   if [[ "$value" == -1 ]]; then
     grep -q 'Missing depth' <<< "$OUTPUT" || fail "invalid depth was not reported: $value"
   else
     grep -q 'Depth must' <<< "$OUTPUT" || fail "invalid depth was not reported: $value"
   fi
   expect_failure "$script" --health-timeout "$value"
+  expect_usage_error --health-timeout "$value"
   grep -q 'Health timeout' <<< "$OUTPUT" || fail "invalid health timeout was not reported: $value"
 done
 
 for value in 0 -1 abc 1.5; do
   expect_failure "$script" --health-interval "$value"
+  expect_usage_error --health-interval "$value"
   grep -q 'Health interval' <<< "$OUTPUT" || fail "invalid health interval was not reported: $value"
 done
 
 for value in -1 abc 1234567; do
   expect_failure "$script" --commit-step "$value"
+  expect_usage_error --commit-step "$value"
   grep -q 'Commit step' <<< "$OUTPUT" || fail "invalid commit step was not reported: $value"
 done
 

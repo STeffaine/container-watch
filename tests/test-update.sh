@@ -642,9 +642,9 @@ printf 'PASS: nested changes and independent project retries\n'
 
 : > "$CW_TEST_DOCKER_LOG"
 new_fixture identities
-mkdir -p "$work/identities/author/team space/project" "$work/identities/author/nested/project"
+mkdir -p "$work/identities/author/team space,blue/project" "$work/identities/author/nested/project"
 printf 'name: rootproject\nservices:\n  app:\n    image: example:one\n' > "$work/identities/author/project/compose.yml"
-printf 'name: spaceproject\nservices:\n  app:\n    image: example:one\n' > "$work/identities/author/team space/project/compose.yml"
+printf 'name: spaceproject\nservices:\n  app:\n    image: example:one\n' > "$work/identities/author/team space,blue/project/compose.yml"
 printf 'name: nestedproject\nservices:\n  app:\n    image: example:one\n' > "$work/identities/author/nested/project/compose.yml"
 git -C "$work/identities/author" add .
 git -C "$work/identities/author" commit --quiet -m 'add nested projects'
@@ -656,22 +656,23 @@ if identity_watch --ignore-project project; then
   fail 'ambiguous basename exclusion returned success'
 fi
 grep -q "Ambiguous project exclusion 'project'" "$work/identities/output.log" || fail 'ambiguous basename was not explained'
-grep -Fq './team\ space/project' "$work/identities/output.log" || fail 'ambiguous space-containing path was not identified'
+printf -v quoted_project './%q' 'team space,blue/project'
+grep -Fq "$quoted_project" "$work/identities/output.log" || fail 'ambiguous space-containing path was not identified'
 if grep -Eq $'\tcompose .* (ps|pull|up|down) ' "$CW_TEST_DOCKER_LOG"; then
   fail 'ambiguous exclusion performed a container operation'
 fi
 : > "$CW_TEST_DOCKER_LOG"
-identity_watch --check-images --ignore-project ./project 'team space/project' other || fail 'explicit or unique exclusions failed'
+identity_watch --check-images --ignore-project ./project --ignore-project 'team space,blue/project' --ignore-project other || fail 'explicit or unique exclusions failed'
 grep -Fq 'Skipping project project (ignored)' "$work/identities/output.log" || fail 'explicit root-level exclusion was not applied'
-grep -Fq 'Skipping project team space/project (ignored)' "$work/identities/output.log" || fail 'space-containing exclusion was not applied'
+grep -Fq 'Skipping project team space,blue/project (ignored)' "$work/identities/output.log" || fail 'space- and comma-containing exclusion was not applied'
 grep -Fq 'Skipping project other (ignored)' "$work/identities/output.log" || fail 'unique legacy exclusion was not applied'
 grep -Fq 'Updating project: nested/project' "$work/identities/output.log" || fail 'unexcluded nested project was not updated'
 grep -Fq 'Image names match for nested/project/app' "$work/identities/output.log" || fail 'image check did not use the nested identity'
 [[ "$(up_count)" == 1 ]] || fail 'exclusions did not isolate the selected project'
 : > "$CW_TEST_DOCKER_LOG"
-identity_watch --ignore-project nested/project ./other || fail 'nested path exclusion failed'
+identity_watch --ignore-project nested/project --ignore-project ./other || fail 'nested path exclusion failed'
 grep -Fq 'Updating project: project' "$work/identities/output.log" || fail 'root-level project was not updated'
-grep -Fq 'Updating project: team space/project' "$work/identities/output.log" || fail 'space-containing project was not updated'
+grep -Fq 'Updating project: team space,blue/project' "$work/identities/output.log" || fail 'space-containing project was not updated'
 [[ "$(up_count)" == 2 ]] || fail 'nested path exclusion did not isolate projects'
 printf 'PASS: unique identities and explicit or ambiguous exclusions\n'
 
@@ -683,9 +684,9 @@ grep -q "Ambiguous project inclusion 'project'" "$work/identities/output.log" ||
 if grep -Eq $'\tcompose .* (ps|pull|up|down) ' "$CW_TEST_DOCKER_LOG"; then
   fail 'ambiguous inclusion performed a container operation'
 fi
-identity_watch --check-images --include-project ./project 'team space/project' --include-project other --ignore-project ./project || fail 'project inclusion failed'
-grep -Fq 'Updating project: team space/project' "$work/identities/output.log" || fail 'space-containing included project was not updated'
-grep -Fq 'Image names match for team space/project/app' "$work/identities/output.log" || fail 'included project was not checked'
+identity_watch --check-images --include-project ./project --include-project 'team space,blue/project' --include-project other --ignore-project ./project || fail 'project inclusion failed'
+grep -Fq 'Updating project: team space,blue/project' "$work/identities/output.log" || fail 'space- and comma-containing included project was not updated'
+grep -Fq 'Image names match for team space,blue/project/app' "$work/identities/output.log" || fail 'included project was not checked'
 grep -Fq 'Skipping project project (ignored)' "$work/identities/output.log" || fail 'exclusion did not override inclusion'
 grep -Fq 'Skipping project nested/project (ignored)' "$work/identities/output.log" || fail 'unlisted project was not skipped'
 [[ "$(up_count)" == 2 ]] || fail 'inclusions and exclusions did not isolate projects'
@@ -745,7 +746,7 @@ printf 'name: targetroot\nservices:\n  app:\n    image: example:one\n' > "$work/
 git -C "$work/target-root/author" add .
 git -C "$work/target-root/author" commit --quiet -m 'add target root project'
 git -C "$work/target-root/author" push --quiet
-if ! bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/target-root/target" --ignore-project . other > "$work/target-root/output.log" 2>&1; then
+if ! bash "$script" --quiet --force-run --force-all --health-timeout 0 --target "$work/target-root/target" --ignore-project . --ignore-project other > "$work/target-root/output.log" 2>&1; then
   fail 'target-root project exclusion failed'
 fi
 grep -Fq 'Skipping project . (ignored)' "$work/target-root/output.log" || fail 'target-root project was not excluded by dot'
@@ -1070,7 +1071,7 @@ if grep -q 'inspect --format' "$CW_TEST_DOCKER_LOG"; then
   fail 'ignored project performed replica image inspection'
 fi
 new_fixture ignored-image
-run_image_check "$work/ignored-image" '' --ignore-images example:one || fail 'ignored image check returned an error'
+run_image_check "$work/ignored-image" '' --ignore-images example:other --ignore-images example:one || fail 'ignored image check returned an error'
 if grep -q 'inspect --format' "$CW_TEST_DOCKER_LOG"; then
   fail 'ignored image performed replica image inspection'
 fi

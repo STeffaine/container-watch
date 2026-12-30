@@ -92,9 +92,9 @@ Use `./container-watch.sh [OPTION]...`.
 | `--force-reset` | Reset a clean diverged checkout to upstream, discarding divergent local commits. | Disabled |
 | `-i, --check-images` | Compare running replicas with the images configured in Compose and offer redeployment. | Disabled |
 | `--check-all-image-ids` | With `--check-images`, pull and compare image IDs for pinned tags as well as `latest`. | Disabled |
-| `--ignore-images IMG...` | Skip matching image references during image checks. May be repeated. | None |
-| `--ignore-project PROJ...` | Skip matching target-relative paths or unique directory names. May be repeated. | None |
-| `--include-project PROJ...` | Process only matching target-relative paths or unique directory names. May be repeated. | None |
+| `--ignore-images IMG` | Skip a matching image reference during image checks. May be repeated. | None |
+| `--ignore-project PROJ` | Skip a matching target-relative path or unique directory name. May be repeated. | None |
+| `--include-project PROJ` | Process a matching target-relative path or unique directory name. May be repeated. | None |
 | `-p, --prune-images` | Prune dangling Docker images after successful updates and checks. | Disabled |
 | `--enable-compose-wrappers` | Allow trusted inline Compose wrappers (`x-container-watch.wrapper`). | Disabled |
 | `--health-timeout N` | Wait up to `N` seconds for selected replicas to become ready. `0` performs one check. | `60` |
@@ -113,6 +113,26 @@ Argument rules:
 - A bare directory name works with project filters only when it is unique.
 - `--health-interval` must be positive.
 - `--depth` accepts `0` through `2147483646`.
+- Invalid arguments are reported on stderr with exit status `2` and a help hint.
+
+Each filter option takes exactly one value. Repeat the option for multiple values:
+
+```bash
+./container-watch.sh --depth 2 --ignore-project api --ignore-project 'team space/project'
+```
+
+This skips two projects: the uniquely named `api` directory and the `project` directory inside `team space`, relative to the target. `--depth 2` includes the nested project in the search. Other projects remain eligible for processing.
+
+For a Bash array, put each project in its own array entry and construct the argument list by repeating the option:
+
+```bash
+projects=(api 'team space/project')
+args=()
+for project in "${projects[@]}"; do
+  args+=(--ignore-project "$project")
+done
+./container-watch.sh --depth 2 "${args[@]}"
+```
 
 ## Updates
 

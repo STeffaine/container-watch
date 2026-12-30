@@ -67,9 +67,9 @@ Options:
   --self-update-repo URL : Git repository to update from (default: $SELF_UPDATE_REPO; or set CONTAINER_WATCH_REPO)
   --self-update-ref REF : Branch or tag to update from (default: the repository's default branch)
   --force-reset : Reset a clean checkout to its upstream when branches have diverged (discards local commits)
-  --ignore-images IMG... : Specifies images to ignore during consistency checks (can be repeated)
-  --ignore-project PROJ... : Ignore target-relative project paths or unique directory names (can be repeated)
-  --include-project PROJ... : Only process target-relative project paths or unique directory names (can be repeated)
+  --ignore-images IMG : Ignore an image during consistency checks (can be repeated)
+  --ignore-project PROJ : Ignore a target-relative project path or unique directory name (can be repeated)
+  --include-project PROJ : Only process a target-relative project path or unique directory name (can be repeated)
   -h, --help : Shows this help message
 EOF
 }
@@ -84,6 +84,11 @@ log_warn() {
 
 log_error() {
   echo -e "${RED}[ERROR]${NC} $*"
+}
+
+usage_error() {
+  printf 'Error: %s\nTry --help for usage.\n' "$1" >&2
+  exit 2
 }
 
 log_success() {
@@ -136,13 +141,11 @@ while [[ $# -gt 0 ]]; do
     -d|--depth)
       shift
       if [[ $# -eq 0 || "$1" =~ ^- ]]; then
-        log_error "Missing depth value for --depth"
-        exit 1
+        usage_error "Missing depth value for --depth"
       fi
 
       if ! [[ "$1" =~ ^[0-9]+$ ]]; then
-        log_error "Depth must be a non-negative integer"
-        exit 1
+        usage_error "Depth must be a non-negative integer"
       fi
 
       COMPOSE_SEARCH_DEPTH="$1"
@@ -151,8 +154,7 @@ while [[ $# -gt 0 ]]; do
       done
       if [[ ${#COMPOSE_SEARCH_DEPTH} -gt 10 ]] ||
         { [[ ${#COMPOSE_SEARCH_DEPTH} -eq 10 ]] && [[ "$COMPOSE_SEARCH_DEPTH" -gt 2147483646 ]]; }; then
-        log_error "Depth must not exceed 2147483646"
-        exit 1
+        usage_error "Depth must not exceed 2147483646"
       fi
       shift
       ;;
@@ -160,8 +162,7 @@ while [[ $# -gt 0 ]]; do
     --exclude-dir)
       shift
       if [[ $# -eq 0 || "$1" =~ ^- || -z "$1" || "$1" == */* ]]; then
-        log_error "Expected a directory name pattern for --exclude-dir"
-        exit 1
+        usage_error "Expected a directory name pattern for --exclude-dir"
       fi
       EXCLUDE_DIRS+=("$1")
       shift
@@ -170,8 +171,7 @@ while [[ $# -gt 0 ]]; do
     -c|--commit-step)
       shift
       if [[ $# -eq 0 || ! "$1" =~ ^[0-9]{1,6}$ ]]; then
-        log_error "Commit step must be a non-negative integer (at most 6 digits)"
-        exit 1
+        usage_error "Commit step must be a non-negative integer (at most 6 digits)"
       fi
       COMMIT_STEP=$((10#$1))
       shift
@@ -180,8 +180,7 @@ while [[ $# -gt 0 ]]; do
     --health-timeout)
       shift
       if [[ $# -eq 0 || ! "$1" =~ ^[0-9]+$ ]]; then
-        log_error "Health timeout must be a non-negative integer"
-        exit 1
+        usage_error "Health timeout must be a non-negative integer"
       fi
       HEALTH_TIMEOUT_SECONDS="$1"
       shift
@@ -190,8 +189,7 @@ while [[ $# -gt 0 ]]; do
     --health-interval)
       shift
       if [[ $# -eq 0 || ! "$1" =~ ^[0-9]+$ || "$1" -eq 0 ]]; then
-        log_error "Health interval must be a positive integer"
-        exit 1
+        usage_error "Health interval must be a positive integer"
       fi
       HEALTH_POLL_INTERVAL_SECONDS="$1"
       shift
@@ -219,37 +217,35 @@ while [[ $# -gt 0 ]]; do
 
     --ignore-images)
       shift
-      while [[ $# -gt 0 && ! "$1" =~ ^- ]]; do
-        IGNORE_IMAGES+=("$1")
-        shift
-      done
+      if [[ $# -eq 0 || "$1" =~ ^- || -z "$1" ]]; then
+        usage_error "Missing image for --ignore-images"
+      fi
+      IGNORE_IMAGES+=("$1")
+      shift
       ;;
 
     --ignore-project)
       shift
-      while [[ $# -gt 0 && ! "$1" =~ ^- ]]; do
-        IGNORE_PROJECTS+=("$1")
-        shift
-      done
+      if [[ $# -eq 0 || "$1" =~ ^- || -z "$1" ]]; then
+        usage_error "Missing project for --ignore-project"
+      fi
+      IGNORE_PROJECTS+=("$1")
+      shift
       ;;
 
     --include-project)
       shift
       if [[ $# -eq 0 || "$1" =~ ^- || -z "$1" ]]; then
-        log_error "Missing project for --include-project"
-        exit 1
+        usage_error "Missing project for --include-project"
       fi
-      while [[ $# -gt 0 && ! "$1" =~ ^- ]]; do
-        INCLUDE_PROJECTS+=("$1")
-        shift
-      done
+      INCLUDE_PROJECTS+=("$1")
+      shift
       ;;
 
     -t|--target)
       shift
       if [[ $# -eq 0 || "$1" =~ ^- ]]; then
-        log_error "Missing target directory for --target"
-        exit 1
+        usage_error "Missing target directory for --target"
       fi
       TARGET_DIR="$1"
       shift
@@ -263,8 +259,7 @@ while [[ $# -gt 0 ]]; do
     --self-update-repo)
       shift
       if [[ $# -eq 0 || -z "$1" || "$1" =~ ^- ]]; then
-        log_error "Missing repository for --self-update-repo"
-        exit 1
+        usage_error "Missing repository for --self-update-repo"
       fi
       SELF_UPDATE_REPO="$1"
       shift
@@ -273,8 +268,7 @@ while [[ $# -gt 0 ]]; do
     --self-update-ref)
       shift
       if [[ $# -eq 0 || -z "$1" || "$1" =~ ^- ]]; then
-        log_error "Missing ref for --self-update-ref"
-        exit 1
+        usage_error "Missing ref for --self-update-ref"
       fi
       SELF_UPDATE_REF="$1"
       shift
@@ -291,8 +285,7 @@ while [[ $# -gt 0 ]]; do
       ;;
 
     *)
-      log_error "Unknown argument: $1"
-      exit 1
+      usage_error "Unknown argument: $1"
       ;;
   esac
 done
